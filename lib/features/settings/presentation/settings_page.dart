@@ -264,6 +264,16 @@ class _SettingsPageState extends State<SettingsPage> {
                         ? null
                         : _setHomeLauncherState,
                   ),
+                  const Divider(height: 1),
+                  ListTile(
+                    leading: const Icon(Icons.settings_outlined),
+                    title: const Text('Configurações do sistema'),
+                    subtitle: const Text(
+                      'Abre as configurações do Android (Wi-Fi, tela, som).',
+                    ),
+                    trailing: const Icon(Icons.open_in_new),
+                    onTap: DeviceEnvironment.openSystemSettings,
+                  ),
                 ],
               ],
             ),

@@ -8,6 +8,8 @@ import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.net.Uri
 import android.os.Bundle
+import android.provider.Settings
+import android.view.KeyEvent
 import android.provider.OpenableColumns
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
@@ -24,6 +26,25 @@ class MainActivity : FlutterActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         intent?.let { handleFileIntent(it) }
+    }
+
+    /**
+     * Como tela inicial dedicada não há launcher: o botão "aplicativos" do controle
+     * (ALL_APPS) e o MENU abrem as configurações do sistema.
+     */
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        val isSettingsKey = event.keyCode == KeyEvent.KEYCODE_ALL_APPS ||
+            event.keyCode == KeyEvent.KEYCODE_MENU
+        if (isSettingsKey && intent?.hasCategory(Intent.CATEGORY_HOME) == true) {
+            if (event.action == KeyEvent.ACTION_UP) {
+                try {
+                    startActivity(Intent(Settings.ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                } catch (_: Exception) {
+                }
+            }
+            return true
+        }
+        return super.dispatchKeyEvent(event)
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -85,6 +106,13 @@ class MainActivity : FlutterActivity() {
                 } else if (call.method == "isHomeActivity") {
                     // Verdadeiro quando o sistema abriu o app como tela inicial (categoria HOME).
                     result.success(intent?.hasCategory(Intent.CATEGORY_HOME) == true)
+                } else if (call.method == "openSystemSettings") {
+                    try {
+                        startActivity(Intent(Settings.ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                        result.success(true)
+                    } catch (_: Exception) {
+                        result.success(false)
+                    }
                 } else if (call.method == "isHomeLauncher") {
                     result.success(
                         packageManager.getComponentEnabledSetting(homeLauncherComponent()) ==

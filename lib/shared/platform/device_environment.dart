@@ -42,6 +42,16 @@ class DeviceEnvironment {
     }
   }
 
+  /// Abre as configurações do sistema Android.
+  static Future<bool> openSystemSettings() async {
+    if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) return false;
+    try {
+      return await channel.invokeMethod<bool>('openSystemSettings') == true;
+    } on Object {
+      return false;
+    }
+  }
+
   /// Liga ou desliga o alias de tela inicial (Android).
   static Future<bool> setHomeLauncherEnabled(bool enabled) async {
     if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) return false;
