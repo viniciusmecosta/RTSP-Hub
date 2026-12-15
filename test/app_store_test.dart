@@ -408,6 +408,19 @@ void main() {
     );
   });
 
+  test('validates and persists the monitor label mode', () async {
+    await store.updateSettings(monitorLabelMode: 'bogus');
+    expect(store.config.monitorLabelMode, 'name');
+    expect(store.message, isNotNull);
+
+    await store.updateSettings(monitorLabelMode: 'ip');
+    expect(store.config.monitorLabelMode, 'ip');
+    expect(
+      repository.saved.last.toJson()['settings'],
+      containsPair('monitorLabelMode', 'ip'),
+    );
+  });
+
   test('keeps settings from concurrent updates', () async {
     await Future.wait([
       store.updateSettings(lastSection: 'monitor'),

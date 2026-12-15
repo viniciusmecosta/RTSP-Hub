@@ -345,6 +345,24 @@ class _SettingsPageState extends State<SettingsPage> {
                     },
                   ),
                   const Divider(height: 1),
+                  _SettingDropdownTile<String>(
+                    icon: Icons.label_outline,
+                    title: 'Legenda da câmera no monitor',
+                    subtitle:
+                        'Nome exibe o nome e o canal; IP exibe só o endereço; Nada oculta a legenda.',
+                    value: store.config.monitorLabelMode,
+                    items: const [
+                      DropdownMenuItem(value: 'name', child: Text('Nome')),
+                      DropdownMenuItem(value: 'ip', child: Text('IP')),
+                      DropdownMenuItem(value: 'none', child: Text('Nada')),
+                    ],
+                    onChanged: (value) {
+                      if (value != null) {
+                        store.updateSettings(monitorLabelMode: value);
+                      }
+                    },
+                  ),
+                  const Divider(height: 1),
                   Padding(
                     padding: const EdgeInsets.fromLTRB(18, 12, 18, 18),
                     child: Text(

@@ -84,6 +84,43 @@ void main() {
     expect(find.text('Entrada (/channel-2)'), findsOneWidget);
     expect(find.text('Entrada (/main)'), findsNothing);
   });
+
+  for (final mode in ['ip', 'none']) {
+    testWidgets('monitor label mode $mode controls the overlay', (tester) async {
+      const camera = CameraDevice(
+        id: 'front',
+        name: 'Entrada',
+        host: '192.168.1.10',
+        mainPath: '/main',
+      );
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: SizedBox(
+              width: 480,
+              height: 270,
+              child: MonitorCameraTile(
+                camera: camera,
+                session: null,
+                labelMode: mode,
+                onTap: _noop,
+                onFocus: _noop,
+                onRetry: null,
+              ),
+            ),
+          ),
+        ),
+      );
+
+      if (mode == 'ip') {
+        expect(find.text('192.168.1.10'), findsOneWidget);
+        expect(find.text('Entrada'), findsNothing);
+      } else {
+        expect(find.text('Entrada'), findsNothing);
+        expect(find.text('192.168.1.10'), findsNothing);
+      }
+    });
+  }
   for (final theme in [AppTheme.light, AppTheme.dark]) {
     testWidgets('channel menu uses theme contrast in ${theme.brightness}', (
       tester,
