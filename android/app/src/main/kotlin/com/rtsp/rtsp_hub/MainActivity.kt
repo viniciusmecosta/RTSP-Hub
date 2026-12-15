@@ -1,6 +1,7 @@
 package com.rtsp.rtsp_hub
 
 import android.app.UiModeManager
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -15,6 +16,10 @@ import io.flutter.plugin.common.MethodChannel
 class MainActivity : FlutterActivity() {
     private var fileChannel: MethodChannel? = null
     private var pendingFilePayload: Map<String, String>? = null
+
+    // Alias declarado no AndroidManifest para a categoria HOME.
+    private fun homeLauncherComponent() =
+        ComponentName(packageName, "com.rtsp.rtsp_hub.HomeActivity")
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -77,6 +82,27 @@ class MainActivity : FlutterActivity() {
                         uiMode.currentModeType == Configuration.UI_MODE_TYPE_TELEVISION ||
                             packageManager.hasSystemFeature(PackageManager.FEATURE_LEANBACK),
                     )
+                } else if (call.method == "isHomeActivity") {
+                    // Verdadeiro quando o sistema abriu o app como tela inicial (categoria HOME).
+                    result.success(intent?.hasCategory(Intent.CATEGORY_HOME) == true)
+                } else if (call.method == "isHomeLauncher") {
+                    result.success(
+                        packageManager.getComponentEnabledSetting(homeLauncherComponent()) ==
+                            PackageManager.COMPONENT_ENABLED_STATE_ENABLED,
+                    )
+                } else if (call.method == "setHomeLauncher") {
+                    val enabled = call.arguments as? Boolean ?: false
+                    try {
+                        packageManager.setComponentEnabledSetting(
+                            homeLauncherComponent(),
+                            if (enabled) PackageManager.COMPONENT_ENABLED_STATE_ENABLED
+                            else PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
+                            PackageManager.DONT_KILL_APP,
+                        )
+                        result.success(true)
+                    } catch (_: Exception) {
+                        result.success(false)
+                    }
                 } else {
                     result.notImplemented()
                 }

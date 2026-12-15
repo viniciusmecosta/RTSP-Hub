@@ -35,6 +35,8 @@ class _SettingsPageState extends State<SettingsPage> {
   final _linuxStartup = LinuxStartupService();
   bool _startupEnabled = false;
   bool _startupLoading = false;
+  bool _homeLauncherEnabled = false;
+  bool _homeLauncherLoading = false;
   bool _backupBusy = false;
   final Future<PackageInfo?> _packageInfo = _readPackageInfo();
 
@@ -50,6 +52,30 @@ class _SettingsPageState extends State<SettingsPage> {
   void initState() {
     super.initState();
     unawaited(_loadStartupState());
+    if (!kIsWeb && Platform.isAndroid) unawaited(_loadHomeLauncherState());
+  }
+
+  Future<void> _loadHomeLauncherState() async {
+    final enabled = await DeviceEnvironment.isHomeLauncherEnabled();
+    if (!mounted) return;
+    setState(() => _homeLauncherEnabled = enabled);
+  }
+
+  Future<void> _setHomeLauncherState(bool enabled) async {
+    setState(() => _homeLauncherLoading = true);
+    final saved = await DeviceEnvironment.setHomeLauncherEnabled(enabled);
+    if (!mounted) return;
+    setState(() {
+      if (saved) _homeLauncherEnabled = enabled;
+      _homeLauncherLoading = false;
+    });
+    if (!saved) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Não foi possível alterar a tela inicial.'),
+        ),
+      );
+    }
   }
 
   Future<void> _loadStartupState() async {
@@ -220,6 +246,25 @@ class _SettingsPageState extends State<SettingsPage> {
                   onChanged: (value) =>
                       store.updateSettings(autoFullscreen: value),
                 ),
+                if (!kIsWeb && Platform.isAndroid) ...[
+                  const Divider(height: 1),
+                  SwitchListTile(
+                    secondary: _homeLauncherLoading
+                        ? const SizedBox.square(
+                            dimension: 22,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        : const Icon(Icons.home_outlined),
+                    title: const Text('Abrir como tela inicial'),
+                    subtitle: const Text(
+                      'Abre sozinho ao ligar o aparelho e ignora o botão Voltar. Ideal para TVs dedicadas ao monitor.',
+                    ),
+                    value: _homeLauncherEnabled,
+                    onChanged: _homeLauncherLoading
+                        ? null
+                        : _setHomeLauncherState,
+                  ),
+                ],
               ],
             ),
           ),

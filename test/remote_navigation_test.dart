@@ -333,4 +333,35 @@ void main() {
       },
     );
   }
+
+  testWidgets('Back never closes the app when it runs as home activity', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(960, 540);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final repo = MemoryRepository()
+      ..value = AppConfiguration(
+        simpleMode: false,
+        startupSection: 'dashboard',
+        tutorialCompleted: true,
+      );
+    final store = AppStore(
+      repository: repo,
+      credentials: MemoryCredentials(),
+    );
+    await tester.pumpWidget(
+      RtspHubApp(
+        store: store,
+        deviceEnvironment: const DeviceEnvironment(isHomeActivity: true),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Visão geral'), findsOneWidget);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(find.text('Visão geral'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
 }
