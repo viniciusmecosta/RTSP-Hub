@@ -1,7 +1,6 @@
 import 'dart:async';
 import 'dart:math' as math;
 
-import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../application/rtsp_session.dart';
@@ -199,7 +198,7 @@ class _CameraLoadingSpinnerState extends State<CameraLoadingSpinner> {
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    final enabled = TickerMode.of(context);
+    final enabled = TickerMode.valuesOf(context).enabled;
     if (enabled && !_subscribed) {
       _subscribed = true;
       _SharedSpinnerClock.acquire();
