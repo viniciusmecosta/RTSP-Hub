@@ -20,7 +20,7 @@ class MonitorCameraTile extends StatelessWidget {
     this.autofocus = false,
     this.fitMode = 'smart',
     this.labelMode = 'name',
-    this.showMenu = true,
+    this.showMenu = false,
     this.simpleMode = false,
     required this.onRetry,
     super.key,

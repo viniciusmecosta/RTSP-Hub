@@ -591,6 +591,7 @@ class _MonitorPageState extends State<MonitorPage> with WidgetsBindingObserver {
       simpleMode: store.config.simpleMode,
       fitMode: store.config.videoFitMode,
       labelMode: store.config.monitorLabelMode,
+      showMenu: false,
       autofocus:
           DeviceEnvironmentScope.of(context).isTelevision &&
           camera != null &&

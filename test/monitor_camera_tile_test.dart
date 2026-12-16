@@ -85,6 +85,8 @@ void main() {
 
     expect(find.text('Entrada (/channel-2)'), findsOneWidget);
     expect(find.text('Entrada (/main)'), findsNothing);
+    expect(find.byIcon(Icons.more_vert), findsNothing);
+    expect(find.byTooltip('Opções da câmera'), findsNothing);
   });
 
   for (final mode in ['ip', 'none']) {
@@ -146,6 +148,7 @@ void main() {
               child: MonitorCameraTile(
                 camera: camera,
                 session: null,
+                showMenu: true,
                 onTap: _noop,
                 onFocus: _noop,
                 onRetry: null,
