@@ -153,8 +153,8 @@ class _MonitorCameraViewportState extends State<MonitorCameraViewport> {
           visibleCount: count,
         );
         final rows = (count / columns).ceil();
-        const spacing = 3.0;
-        const padding = 3.0;
+        const spacing = 1.0;
+        const padding = 1.0;
         final width =
             max(1.0, canvas.width - padding * 2 - spacing * (columns - 1)) /
             columns;
@@ -183,7 +183,7 @@ class _MonitorCameraViewportState extends State<MonitorCameraViewport> {
             ),
         ];
       } else {
-        rectangles = [for (final rect in rectangles) rect.deflate(1.5)];
+        rectangles = [for (final rect in rectangles) rect.deflate(0.5)];
       }
       _visibility = _VisibilitySnapshot(
         canvas: canvas,
