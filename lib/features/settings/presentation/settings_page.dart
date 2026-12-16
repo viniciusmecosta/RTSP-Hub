@@ -35,6 +35,8 @@ class _SettingsPageState extends State<SettingsPage> {
   final _linuxStartup = LinuxStartupService();
   bool _startupEnabled = false;
   bool _startupLoading = false;
+  bool _homeLauncherEnabled = false;
+  bool _homeLauncherLoading = false;
   bool _backupBusy = false;
   final Future<PackageInfo?> _packageInfo = _readPackageInfo();
 
@@ -50,6 +52,30 @@ class _SettingsPageState extends State<SettingsPage> {
   void initState() {
     super.initState();
     unawaited(_loadStartupState());
+    if (!kIsWeb && Platform.isAndroid) unawaited(_loadHomeLauncherState());
+  }
+
+  Future<void> _loadHomeLauncherState() async {
+    final enabled = await DeviceEnvironment.isHomeLauncherEnabled();
+    if (!mounted) return;
+    setState(() => _homeLauncherEnabled = enabled);
+  }
+
+  Future<void> _setHomeLauncherState(bool enabled) async {
+    setState(() => _homeLauncherLoading = true);
+    final saved = await DeviceEnvironment.setHomeLauncherEnabled(enabled);
+    if (!mounted) return;
+    setState(() {
+      if (saved) _homeLauncherEnabled = enabled;
+      _homeLauncherLoading = false;
+    });
+    if (!saved) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Não foi possível alterar a tela inicial.'),
+        ),
+      );
+    }
   }
 
   Future<void> _loadStartupState() async {
@@ -220,6 +246,35 @@ class _SettingsPageState extends State<SettingsPage> {
                   onChanged: (value) =>
                       store.updateSettings(autoFullscreen: value),
                 ),
+                if (!kIsWeb && Platform.isAndroid) ...[
+                  const Divider(height: 1),
+                  SwitchListTile(
+                    secondary: _homeLauncherLoading
+                        ? const SizedBox.square(
+                            dimension: 22,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        : const Icon(Icons.home_outlined),
+                    title: const Text('Abrir como tela inicial'),
+                    subtitle: const Text(
+                      'Abre sozinho ao ligar o aparelho e ignora o botão Voltar. Ideal para TVs dedicadas ao monitor.',
+                    ),
+                    value: _homeLauncherEnabled,
+                    onChanged: _homeLauncherLoading
+                        ? null
+                        : _setHomeLauncherState,
+                  ),
+                  const Divider(height: 1),
+                  ListTile(
+                    leading: const Icon(Icons.settings_outlined),
+                    title: const Text('Configurações do sistema'),
+                    subtitle: const Text(
+                      'Abre as configurações do Android (Wi-Fi, tela, som).',
+                    ),
+                    trailing: const Icon(Icons.open_in_new),
+                    onTap: DeviceEnvironment.openSystemSettings,
+                  ),
+                ],
               ],
             ),
           ),
@@ -341,6 +396,24 @@ class _SettingsPageState extends State<SettingsPage> {
                     onChanged: (value) {
                       if (value != null) {
                         store.updateSettings(defaultStreamMode: value);
+                      }
+                    },
+                  ),
+                  const Divider(height: 1),
+                  _SettingDropdownTile<String>(
+                    icon: Icons.label_outline,
+                    title: 'Legenda da câmera no monitor',
+                    subtitle:
+                        'Nome exibe o nome e o canal; IP exibe só o endereço; Nada oculta a legenda.',
+                    value: store.config.monitorLabelMode,
+                    items: const [
+                      DropdownMenuItem(value: 'name', child: Text('Nome')),
+                      DropdownMenuItem(value: 'ip', child: Text('IP')),
+                      DropdownMenuItem(value: 'none', child: Text('Nada')),
+                    ],
+                    onChanged: (value) {
+                      if (value != null) {
+                        store.updateSettings(monitorLabelMode: value);
                       }
                     },
                   ),

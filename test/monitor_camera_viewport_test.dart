@@ -159,4 +159,37 @@ void main() {
       expect(tester.takeException(), isNull);
     },
   );
+
+  testWidgets('scroll updates visible slots without rebuilding the viewport', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(360, 300);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final emitted = <Set<int>>[];
+    await tester.pumpWidget(
+      MaterialApp(
+        home: MonitorCameraViewport(
+          layout: LayoutPreset.byId('GRID_16'),
+          pageStart: 0,
+          onVisibleSlotsChanged: emitted.add,
+          children: [
+            for (var i = 0; i < 16; i++)
+              ColoredBox(key: ValueKey('tile-$i'), color: Colors.blue),
+          ],
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(emitted, isNotEmpty);
+    final initial = emitted.last;
+    await tester.drag(
+      find.byType(SingleChildScrollView),
+      const Offset(0, -240),
+    );
+    await tester.pumpAndSettle();
+    expect(emitted.last, isNot(equals(initial)));
+    expect(tester.takeException(), isNull);
+  });
 }

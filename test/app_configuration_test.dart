@@ -33,4 +33,22 @@ void main() {
 
     expect(configuration.lastMonitorPage, 3);
   });
+
+  test('monitor label mode defaults to name and validates stored values', () {
+    expect(const AppConfiguration().monitorLabelMode, 'name');
+    final ip = const AppConfiguration().copyWith(monitorLabelMode: 'ip');
+    expect(AppConfiguration.fromJson(ip.toJson()).monitorLabelMode, 'ip');
+    expect(
+      AppConfiguration.fromJson({
+        'settings': {'monitorLabelMode': 'none'},
+      }).monitorLabelMode,
+      'none',
+    );
+    expect(
+      AppConfiguration.fromJson({
+        'settings': {'monitorLabelMode': 'corrupt'},
+      }).monitorLabelMode,
+      'name',
+    );
+  });
 }

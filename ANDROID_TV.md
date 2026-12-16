@@ -8,7 +8,7 @@ O RTSP Hub mantém uma única aplicação para Android, tablets, desktop Linux e
 2. Abra **RTSP Hub** no menu de aplicativos da televisão.
 3. Mantenha a televisão e as câmeras na mesma rede, ou em redes que tenham acesso entre si.
 4. Configure a conexão global ou os dados individuais das câmeras, teste o vídeo e associe as câmeras a um layout.
-5. Em **Ajustes → Ao abrir o aplicativo**, escolha **Monitor** ou **Automático** para abrir a grade nas próximas execuções. Isso não inicia o aplicativo automaticamente quando o Android liga.
+5. Em **Ajustes → Ao abrir o aplicativo**, escolha **Monitor** ou **Automático** para abrir a grade nas próximas execuções. Isso não inicia o aplicativo automaticamente quando o Android liga; para isso, use a tela inicial descrita abaixo.
 
 As bibliotecas de reprodução são incluídas no APK. Não é necessário instalar VLC ou MPV separadamente. Um mouse ou teclado externo continua sendo opcional para agilizar o cadastro; o monitor e os controles também aceitam o direcional.
 
@@ -36,6 +36,20 @@ O foco da câmera tem um contorno visível. Os controles reaparecem com a intera
 A escolha não apaga câmeras, canais, layouts ou perfis. A preferência acompanha o backup completo. Somente as câmeras da página visível mantêm sessões de reprodução; a página anterior é fechada antes de abrir a próxima. Ao ampliar uma câmera, as outras sessões da página permanecem conectadas para permitir o retorno à grade sem recarga. As superfícies ocultas não são desenhadas nem recebem foco e suas animações ficam suspensas. O decoder recebe uma solicitação para descartar quadros que não são referência enquanto a câmera está oculta, com restauração ao retornar à grade; a economia varia com o codec e o hardware.
 
 No Android TV, as aberturas e reconexões são coordenadas com uma conexão em preparação por vez. Isso não limita quantas câmeras já conectadas podem continuar reproduzindo.
+
+## Aparelho dedicado ao monitor
+
+O APK traz um atalho `HomeActivity` com a categoria `HOME`, desativado por padrão. Assim o aplicativo continua aparecendo apenas como abre-fácil em celulares, tablets, computadores e televisões, sem disputar com a tela inicial do aparelho. O modo dedicado é ligado em **Ajustes → Abrir como tela inicial** (apenas Android). Nesse modo o aplicativo abre sozinho ao ligar a televisão e o botão Voltar nunca encerra a atividade: ele retorna do monitor para a lista de câmeras e, na tela inicial, não faz nada.
+
+`tool/mi-stick-optimize.sh` aplica a configuração usada no Mi TV Stick de teste:
+
+- desativa aplicativos que não são usados pelo monitor (YouTube, Cast, Play Store, serviços do Google, lojas e telas iniciais de terceiros);
+- zera as animações do sistema, desliga o protetor de tela e mantém a tela ligada;
+- orienta a ativar **Abrir como tela inicial** no aplicativo (o Android 9 não permite ao ADB habilitar esse componente).
+
+`tool/mi-stick-restore.sh` reativa tudo e devolve a tela inicial original. Nenhum dos dois precisa de root, apenas da depuração ADB habilitada.
+
+Bluetooth, teclado do sistema e **Configurações do Android** são mantidos de propósito: sem eles não é possível parear o controle remoto, digitar dados da câmera ou trocar a rede Wi-Fi. Com os serviços do Google desativados, a Play Store e o Cast deixam de funcionar; para atualizar o aplicativo, instale o APK por ADB.
 
 ## Desempenho
 

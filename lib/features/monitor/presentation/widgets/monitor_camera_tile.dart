@@ -19,6 +19,7 @@ class MonitorCameraTile extends StatelessWidget {
     this.onSwitchChannel,
     this.autofocus = false,
     this.fitMode = 'smart',
+    this.labelMode = 'name',
     this.showMenu = true,
     this.simpleMode = false,
     required this.onRetry,
@@ -36,6 +37,7 @@ class MonitorCameraTile extends StatelessWidget {
   final VoidCallback? onRetry;
   final bool autofocus;
   final String fitMode;
+  final String labelMode;
   final bool showMenu;
   final bool simpleMode;
 
@@ -62,6 +64,14 @@ class MonitorCameraTile extends StatelessWidget {
       }
     }
     return LayoutGeometry.cameraAspectRatio;
+  }
+
+  String _label() {
+    final current = camera!;
+    if (labelMode == 'ip') return current.host;
+    return current.availableChannels.length > 1
+        ? '${current.name} (${current.activeChannel?.label ?? ''})'
+        : current.name;
   }
 
   Widget _buildVideoSurface(VideoController controller) {
@@ -158,7 +168,7 @@ class MonitorCameraTile extends StatelessWidget {
                         onRetry: onRetry,
                       ),
                     ),
-                  if (camera != null)
+                  if (camera != null && labelMode != 'none')
                     Positioned(
                       left: 8,
                       right: 8,
@@ -176,9 +186,7 @@ class MonitorCameraTile extends StatelessWidget {
                               vertical: 4,
                             ),
                             child: Text(
-                              camera!.availableChannels.length > 1
-                                  ? '${camera!.name} (${camera!.activeChannel?.label ?? ''})'
-                                  : camera!.name,
+                              _label(),
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               style: const TextStyle(

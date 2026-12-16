@@ -74,7 +74,7 @@ void main() {
       await tester.tap(find.text('Abrir'));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 300));
-      expect(find.text('Conectando à câmera'), findsOneWidget);
+      expect(find.byType(CircularProgressIndicator), findsOneWidget);
       session.error.value = 'Confira a rede e os dados da câmera';
       session.status.value = CameraPlaybackStatus.error;
       await tester.pumpAndSettle();

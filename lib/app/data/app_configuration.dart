@@ -29,6 +29,7 @@ class AppConfiguration {
     this.monitorPageSize = 0,
     this.videoFitMode = 'smart',
     this.defaultStreamMode = 'sub',
+    this.monitorLabelMode = 'name',
   });
 
   final bool simpleMode;
@@ -54,6 +55,7 @@ class AppConfiguration {
   final int monitorPageSize;
   final String videoFitMode;
   final String defaultStreamMode;
+  final String monitorLabelMode;
 
   AppConfiguration copyWith({
     bool? simpleMode,
@@ -79,6 +81,7 @@ class AppConfiguration {
     int? monitorPageSize,
     String? videoFitMode,
     String? defaultStreamMode,
+    String? monitorLabelMode,
   }) => AppConfiguration(
     schemaVersion: schemaVersion,
     simpleMode: simpleMode ?? this.simpleMode,
@@ -105,6 +108,7 @@ class AppConfiguration {
     monitorPageSize: monitorPageSize ?? this.monitorPageSize,
     videoFitMode: videoFitMode ?? this.videoFitMode,
     defaultStreamMode: defaultStreamMode ?? this.defaultStreamMode,
+    monitorLabelMode: monitorLabelMode ?? this.monitorLabelMode,
   );
 
   Map<String, Object?> toJson() => {
@@ -128,6 +132,7 @@ class AppConfiguration {
       'monitorPageSize': monitorPageSize,
       'videoFitMode': videoFitMode,
       'defaultStreamMode': defaultStreamMode,
+      'monitorLabelMode': monitorLabelMode,
     },
     'cameras': cameras.map((camera) => camera.toJson()).toList(),
     'monitorProfiles': monitorProfiles
@@ -224,6 +229,11 @@ class AppConfiguration {
         'main' => 'main',
         'auto' => 'auto',
         _ => 'sub',
+      },
+      monitorLabelMode: switch (settings['monitorLabelMode']) {
+        'ip' => 'ip',
+        'none' => 'none',
+        _ => 'name',
       },
     );
   }

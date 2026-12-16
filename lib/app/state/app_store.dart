@@ -941,6 +941,7 @@ class AppStore extends ChangeNotifier {
     int? monitorPageSize,
     String? videoFitMode,
     String? defaultStreamMode,
+    String? monitorLabelMode,
   }) async {
     if (monitorPageSize != null &&
         !MonitorPagingPolicy.choices.contains(monitorPageSize)) {
@@ -957,6 +958,12 @@ class AppStore extends ChangeNotifier {
     if (defaultStreamMode != null &&
         !{'sub', 'main', 'auto'}.contains(defaultStreamMode)) {
       _message = 'Escolha uma predefinição de fluxo válida.';
+      notifyListeners();
+      return;
+    }
+    if (monitorLabelMode != null &&
+        !{'name', 'ip', 'none'}.contains(monitorLabelMode)) {
+      _message = 'Escolha uma legenda de câmera válida.';
       notifyListeners();
       return;
     }
@@ -981,7 +988,9 @@ class AppStore extends ChangeNotifier {
               monitorPageSize == current.monitorPageSize) &&
           (videoFitMode == null || videoFitMode == current.videoFitMode) &&
           (defaultStreamMode == null ||
-              defaultStreamMode == current.defaultStreamMode)) {
+              defaultStreamMode == current.defaultStreamMode) &&
+          (monitorLabelMode == null ||
+              monitorLabelMode == current.monitorLabelMode)) {
         return Future<bool>.value(true);
       }
       return _commit(
@@ -1000,6 +1009,7 @@ class AppStore extends ChangeNotifier {
           monitorPageSize: monitorPageSize,
           videoFitMode: videoFitMode,
           defaultStreamMode: defaultStreamMode,
+          monitorLabelMode: monitorLabelMode,
         ),
       );
     });

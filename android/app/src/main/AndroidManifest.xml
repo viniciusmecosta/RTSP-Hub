@@ -91,6 +91,21 @@
                 <data android:pathPattern=".*\\.json" />
             </intent-filter>
         </activity>
+        <!-- Tela inicial opcional, desativada por padrão para não interferir em celulares,
+             tablets e computadores. O script tool/mi-stick-optimize.sh ativa o alias apenas
+             em aparelhos dedicados ao monitor. -->
+        <activity-alias
+            android:name=".HomeActivity"
+            android:enabled="false"
+            android:exported="true"
+            android:label="RTSP Hub"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.HOME" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </activity-alias>
         <meta-data
             android:name="flutterEmbedding"
             android:value="2" />

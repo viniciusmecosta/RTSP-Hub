@@ -29,17 +29,60 @@ class MonitorCameraViewport extends StatefulWidget {
   State<MonitorCameraViewport> createState() => _MonitorCameraViewportState();
 }
 
+class _VisibilitySnapshot {
+  const _VisibilitySnapshot({
+    required this.canvas,
+    required this.rectangles,
+    required this.hasFocus,
+    required this.focused,
+    required this.pageStart,
+  });
+
+  final Size canvas;
+  final List<Rect> rectangles;
+  final bool hasFocus;
+  final int focused;
+  final int pageStart;
+}
+
 class _MonitorCameraViewportState extends State<MonitorCameraViewport> {
   final _scrollController = ScrollController(keepScrollOffset: false);
   Set<int> _lastVisible = {};
+  _VisibilitySnapshot? _visibility;
   @override
   void initState() {
     super.initState();
-    _scrollController.addListener(_onScroll);
+    _scrollController.addListener(_reportVisibility);
   }
 
-  void _onScroll() {
-    if (mounted) setState(() {});
+  void _reportVisibility() {
+    final visibility = _visibility;
+    if (!mounted || visibility == null) return;
+    if (widget.onVisibleSlotsChanged == null) return;
+    final offset = _scrollController.hasClients
+        ? _scrollController.offset
+        : 0.0;
+    final visibleArea = Rect.fromLTWH(
+      0,
+      offset,
+      visibility.canvas.width,
+      visibility.canvas.height,
+    );
+    final visible = <int>{
+      for (var i = 0; i < visibility.rectangles.length; i++)
+        if (visibility.hasFocus
+            ? i == visibility.focused
+            : visibility.rectangles[i].overlaps(visibleArea))
+          visibility.pageStart + i,
+    };
+    if (visible.length == _lastVisible.length &&
+        visible.containsAll(_lastVisible)) {
+      return;
+    }
+    _lastVisible = visible;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) widget.onVisibleSlotsChanged?.call(visible);
+    });
   }
 
   double _gridOffset = 0;
@@ -110,8 +153,8 @@ class _MonitorCameraViewportState extends State<MonitorCameraViewport> {
           visibleCount: count,
         );
         final rows = (count / columns).ceil();
-        const spacing = 3.0;
-        const padding = 3.0;
+        const spacing = 1.0;
+        const padding = 1.0;
         final width =
             max(1.0, canvas.width - padding * 2 - spacing * (columns - 1)) /
             columns;
@@ -140,31 +183,16 @@ class _MonitorCameraViewportState extends State<MonitorCameraViewport> {
             ),
         ];
       } else {
-        rectangles = [for (final rect in rectangles) rect.deflate(1.5)];
+        rectangles = [for (final rect in rectangles) rect.deflate(0.5)];
       }
-      if (widget.onVisibleSlotsChanged != null) {
-        final offset = _scrollController.hasClients
-            ? _scrollController.offset
-            : 0.0;
-        final visibleArea = Rect.fromLTWH(
-          0,
-          offset,
-          canvas.width,
-          canvas.height,
-        );
-        final visible = <int>{
-          for (var i = 0; i < count; i++)
-            if (hasFocus ? i == focused : rectangles[i].overlaps(visibleArea))
-              widget.pageStart + i,
-        };
-        if (visible.length != _lastVisible.length ||
-            !visible.containsAll(_lastVisible)) {
-          _lastVisible = visible;
-          WidgetsBinding.instance.addPostFrameCallback((_) {
-            if (mounted) widget.onVisibleSlotsChanged?.call(visible);
-          });
-        }
-      }
+      _visibility = _VisibilitySnapshot(
+        canvas: canvas,
+        rectangles: rectangles,
+        hasFocus: hasFocus,
+        focused: focused ?? 0,
+        pageStart: widget.pageStart,
+      );
+      if (widget.onVisibleSlotsChanged != null) _reportVisibility();
       return SingleChildScrollView(
         controller: _scrollController,
         physics: !hasFocus && contentHeight > canvas.height

@@ -253,7 +253,9 @@ class _AppShellState extends State<AppShell> {
 
   @override
   Widget build(BuildContext context) {
-    final television = DeviceEnvironmentScope.of(context).isTelevision;
+    final environment = DeviceEnvironmentScope.of(context);
+    final television = environment.isTelevision;
+    final homeActivity = environment.isHomeActivity;
     final simple = AppScope.of(context).config.simpleMode;
     final destinations = _destinations
         .where((item) => !simple || item.$1 != AppSection.dashboard)
@@ -269,9 +271,12 @@ class _AppShellState extends State<AppShell> {
         final compact = width < 640 && !shortLandscape;
         final rail = (width >= 640 && width < 1100) || shortLandscape;
         return PopScope<Object?>(
+          // Como tela inicial o Voltar nunca encerra a atividade; o Android
+          // reabriria o app em seguida, piscando a tela.
           canPop:
-              _section == AppSection.dashboard ||
-              _section == AppSection.monitor,
+              !homeActivity &&
+              (_section == AppSection.dashboard ||
+                  _section == AppSection.monitor),
           onPopInvokedWithResult: (didPop, result) {
             if (!didPop && _section != AppSection.monitor) {
               _selectSection(AppSection.dashboard);

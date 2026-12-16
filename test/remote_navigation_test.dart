@@ -67,7 +67,7 @@ void main() {
           ),
         ),
       );
-      await tester.pumpAndSettle();
+      await settle(tester);
       await tester.sendKeyEvent(key);
       await tester.pump();
       expect(activated, 1);
@@ -97,9 +97,9 @@ void main() {
         ),
       ),
     );
-    await tester.pumpAndSettle();
+    await settle(tester);
     await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
-    await tester.pumpAndSettle();
+    await settle(tester);
     await tester.sendKeyEvent(LogicalKeyboardKey.select);
     expect(selected, 1);
     expect(tester.takeException(), isNull);
@@ -171,15 +171,15 @@ void main() {
         ),
       ),
     );
-    await tester.pumpAndSettle();
+    await settle(tester);
     expect(find.byType(MonitorCameraTile), findsNWidgets(4));
     expect(sessions.where((s) => !s.released).length, 4);
     expect(sessions.every((s) => !s.useMainStream), isTrue);
     final viewport = find.byKey(const ValueKey('monitorViewport'));
     await tester.tapAt(tester.getCenter(viewport));
-    await tester.pumpAndSettle();
+    await settle(tester);
     await tester.tap(find.byTooltip('Próxima página'));
-    await tester.pumpAndSettle();
+    await settle(tester);
     expect(store.config.lastMonitorPage, 1);
     expect(sessions.take(4).every((s) => s.released), isTrue);
     expect(sessions.where((s) => !s.released).map((s) => s.camera.id).toSet(), {
@@ -193,15 +193,15 @@ void main() {
         .descendant(of: firstTile, matching: find.byType(GestureDetector))
         .first;
     Focus.of(tester.element(gesture)).requestFocus();
-    await tester.pumpAndSettle();
+    await settle(tester);
     await tester.pump(const Duration(seconds: 5));
     expect(find.byTooltip('Ações do monitor'), findsNothing);
     await tester.sendKeyEvent(LogicalKeyboardKey.select);
-    await tester.pumpAndSettle();
+    await settle(tester);
     expect(find.byTooltip('Ações do monitor'), findsOneWidget);
     expect(find.byType(MonitorCameraTile), findsNWidgets(4));
     await tester.sendKeyEvent(LogicalKeyboardKey.select);
-    await tester.pumpAndSettle();
+    await settle(tester);
     expect(find.byType(MonitorCameraTile), findsOneWidget);
     expect(sessions.where((s) => !s.released).length, 4);
     expect(
@@ -211,7 +211,7 @@ void main() {
     expect(sessions.length, 8);
     expect(sessions.where((s) => !s.released && s.isBackground).length, 3);
     await tester.binding.handlePopRoute();
-    await tester.pumpAndSettle();
+    await settle(tester);
     expect(find.byType(MonitorCameraTile), findsNWidgets(4));
     expect(sessions.where((s) => !s.released).length, 4);
     expect(sessions.length, 8);
@@ -220,7 +220,7 @@ void main() {
       isTrue,
     );
     await tester.pumpWidget(const SizedBox());
-    await tester.pumpAndSettle();
+    await settle(tester);
     expect(sessions.every((s) => s.released), isTrue);
     expect(tester.takeException(), isNull);
   });
@@ -285,16 +285,16 @@ void main() {
           ),
         ),
       );
-      await tester.pumpAndSettle();
+      await settle(tester);
 
       expect(find.byType(MonitorCameraTile), findsNWidgets(4));
       final slot0 = find.byKey(const ValueKey('monitor-camera-slot-0'));
       await tester.tap(slot0);
-      await tester.pumpAndSettle();
+      await settle(tester);
       expect(find.byType(MonitorCameraTile), findsOneWidget);
 
       await tester.tap(slot0);
-      await tester.pumpAndSettle();
+      await settle(tester);
       expect(find.byType(MonitorCameraTile), findsNWidgets(4));
     },
   );
@@ -324,13 +324,50 @@ void main() {
             deviceEnvironment: const DeviceEnvironment(isTelevision: true),
           ),
         );
-        await tester.pumpAndSettle();
+        await settle(tester);
         expect(find.text('Ajustes'), findsWidgets);
         await tester.binding.handlePopRoute();
-        await tester.pumpAndSettle();
+        await settle(tester);
         expect(find.text('Visão geral'), findsOneWidget);
         expect(tester.takeException(), isNull);
       },
     );
   }
+
+  testWidgets('Back never closes the app when it runs as home activity', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(960, 540);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final repo = MemoryRepository()
+      ..value = AppConfiguration(
+        simpleMode: false,
+        startupSection: 'dashboard',
+        tutorialCompleted: true,
+      );
+    final store = AppStore(
+      repository: repo,
+      credentials: MemoryCredentials(),
+    );
+    await tester.pumpWidget(
+      RtspHubApp(
+        store: store,
+        deviceEnvironment: const DeviceEnvironment(isHomeActivity: true),
+      ),
+    );
+    await settle(tester);
+    expect(find.text('Visão geral'), findsOneWidget);
+    await tester.binding.handlePopRoute();
+    await settle(tester);
+    expect(find.text('Visão geral'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+}
+
+Future<void> settle(WidgetTester tester) async {
+  await tester.pump();
+  await tester.pump(const Duration(seconds: 3));
+  await tester.pump();
 }

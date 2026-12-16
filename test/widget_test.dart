@@ -376,12 +376,12 @@ void main() {
     final tile1 = tester.getRect(
       find.byKey(const ValueKey('monitor-camera-slot-1')),
     );
-    expect(tile0.top, closeTo(3, 1));
-    expect(tile1.top, closeTo(3, 1));
-    expect(tile0.height, closeTo(720 - 6, 2));
-    expect(tile1.height, closeTo(720 - 6, 2));
-    expect(tile0.left, closeTo(3, 1));
-    expect(tile1.right, closeTo(1280 - 3, 1));
+    expect(tile0.top, closeTo(1, 1));
+    expect(tile1.top, closeTo(1, 1));
+    expect(tile0.height, closeTo(720 - 2, 2));
+    expect(tile1.height, closeTo(720 - 2, 2));
+    expect(tile0.left, closeTo(1, 1));
+    expect(tile1.right, closeTo(1280 - 1, 1));
   });
 
   testWidgets(
