@@ -558,17 +558,6 @@ class _MonitorPageState extends State<MonitorPage> with WidgetsBindingObserver {
                         : const SizedBox.shrink(),
                   ),
                 ),
-                Positioned(
-                  left: 0,
-                  right: 0,
-                  bottom: 0,
-                  child: ValueListenableBuilder<bool>(
-                    valueListenable: _controlsVisible,
-                    builder: (context, visible, _) => visible
-                        ? SafeArea(top: false, child: _quickLayouts(store))
-                        : const SizedBox.shrink(),
-                  ),
-                ),
                 if (_showDiagnostics && !store.config.simpleMode)
                   Positioned(
                     top: 76,
@@ -635,10 +624,6 @@ class _MonitorPageState extends State<MonitorPage> with WidgetsBindingObserver {
       onFocus: camera == null
           ? null
           : () {
-              if (!_showControls) {
-                _revealControls();
-                return;
-              }
               setState(() {
                 _focusedCameraId = _focusedCameraId == camera.id
                     ? null
@@ -679,42 +664,6 @@ class _MonitorPageState extends State<MonitorPage> with WidgetsBindingObserver {
     );
     if (mounted) _revealControls();
   }
-
-  Widget _quickLayouts(AppStore store) => Material(
-    color: const Color(0xFF101C2E),
-    child: SingleChildScrollView(
-      scrollDirection: Axis.horizontal,
-      padding: const EdgeInsets.all(8),
-      child: Row(
-        children: [
-          for (final choice in const [
-            ('SINGLE', '1×1'),
-            ('GRID_4', '2×2'),
-            ('GRID_9', '3×3'),
-            ('FOCUS_BASE_RIGHT_5', '1+5'),
-          ])
-            Padding(
-              padding: const EdgeInsets.only(right: 8),
-              child: ChoiceChip(
-                avatar: const Icon(Icons.grid_view, size: 18),
-                label: Text(choice.$2),
-                selected: store.config.layoutId == choice.$1,
-                onSelected: (_) {
-                  _viewportSlots = null;
-                  store.setLayout(choice.$1);
-                  _revealControls();
-                },
-              ),
-            ),
-          TextButton.icon(
-            onPressed: widget.onOpenLayouts,
-            icon: const Icon(Icons.edit),
-            label: const Text('Editar layout'),
-          ),
-        ],
-      ),
-    ),
-  );
 
   Widget _diagnostics(
     BuildContext context,

@@ -198,10 +198,6 @@ void main() {
     expect(find.byTooltip('Ações do monitor'), findsNothing);
     await tester.sendKeyEvent(LogicalKeyboardKey.select);
     await settle(tester);
-    expect(find.byTooltip('Ações do monitor'), findsOneWidget);
-    expect(find.byType(MonitorCameraTile), findsNWidgets(4));
-    await tester.sendKeyEvent(LogicalKeyboardKey.select);
-    await settle(tester);
     expect(find.byType(MonitorCameraTile), findsOneWidget);
     expect(sessions.where((s) => !s.released).length, 4);
     expect(
