@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:rtsp_hub/features/monitor/presentation/camera_loading_view.dart';
 import 'package:rtsp_hub/features/camera_catalog/domain/camera_device.dart';
 import 'package:rtsp_hub/features/camera_catalog/presentation/camera_preview_dialog.dart';
 import 'package:rtsp_hub/features/monitor/application/rtsp_session.dart';
@@ -74,7 +75,7 @@ void main() {
       await tester.tap(find.text('Abrir'));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 300));
-      expect(find.byType(CircularProgressIndicator), findsOneWidget);
+      expect(find.byType(CameraLoadingSpinner), findsOneWidget);
       session.error.value = 'Confira a rede e os dados da câmera';
       session.status.value = CameraPlaybackStatus.error;
       await tester.pumpAndSettle();

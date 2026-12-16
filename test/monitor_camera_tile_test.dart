@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:rtsp_hub/features/monitor/presentation/camera_loading_view.dart';
 import 'package:rtsp_hub/shared/design_system/app_theme.dart';
 import 'package:rtsp_hub/features/camera_catalog/domain/camera_device.dart';
 import 'package:rtsp_hub/features/monitor/application/rtsp_session.dart';
@@ -48,7 +49,7 @@ void main() {
       await tester.pump(const Duration(seconds: 3));
       await tester.pump();
 
-      expect(find.byType(CircularProgressIndicator), findsOneWidget);
+      expect(find.byType(CameraLoadingSpinner), findsOneWidget);
       expect(tester.takeException(), isNull);
     },
   );
@@ -87,7 +88,9 @@ void main() {
   });
 
   for (final mode in ['ip', 'none']) {
-    testWidgets('monitor label mode $mode controls the overlay', (tester) async {
+    testWidgets('monitor label mode $mode controls the overlay', (
+      tester,
+    ) async {
       const camera = CameraDevice(
         id: 'front',
         name: 'Entrada',

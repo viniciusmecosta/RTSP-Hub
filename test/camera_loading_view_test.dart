@@ -30,7 +30,7 @@ void main() {
   testWidgets('mostra carregamento compacto sem estouro', (tester) async {
     await tester.pumpWidget(app(status: CameraPlaybackStatus.connecting));
 
-    expect(find.byType(CircularProgressIndicator), findsOneWidget);
+    expect(find.byType(CameraLoadingSpinner), findsOneWidget);
     expect(find.text('Conectando à câmera'), findsNothing);
     expect(tester.takeException(), isNull);
   });
@@ -45,7 +45,7 @@ void main() {
       ),
     );
 
-    expect(find.byType(CircularProgressIndicator), findsOneWidget);
+    expect(find.byType(CameraLoadingSpinner), findsOneWidget);
     expect(find.text('Reconectando à câmera'), findsNothing);
     expect(find.textContaining('Nova tentativa'), findsNothing);
     expect(tester.takeException(), isNull);

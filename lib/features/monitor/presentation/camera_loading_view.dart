@@ -1,3 +1,6 @@
+import 'dart:async';
+import 'dart:math' as math;
+
 import 'package:material_ui/material_ui.dart';
 
 import '../application/rtsp_session.dart';
@@ -62,13 +65,7 @@ class CameraLoadingView extends StatelessWidget {
                     size: 24,
                     color: Color(0xFF8FB7FF),
                   )
-                : const SizedBox.square(
-                    dimension: 26,
-                    child: CircularProgressIndicator(
-                      strokeWidth: 2.5,
-                      color: Color(0xFF8FB7FF),
-                    ),
-                  ),
+                : const CameraLoadingSpinner(),
           ),
         ),
       );
@@ -163,4 +160,70 @@ class CameraLoadingView extends StatelessWidget {
       },
     );
   }
+}
+
+class CameraLoadingSpinner extends StatefulWidget {
+  const CameraLoadingSpinner({super.key});
+
+  @override
+  State<CameraLoadingSpinner> createState() => _CameraLoadingSpinnerState();
+}
+
+class _CameraLoadingSpinnerState extends State<CameraLoadingSpinner> {
+  static const _steps = 12;
+  final _step = ValueNotifier<int>(0);
+  Timer? _timer;
+
+  @override
+  void initState() {
+    super.initState();
+    _timer = Timer.periodic(
+      const Duration(milliseconds: 110),
+      (_) => _step.value = (_step.value + 1) % _steps,
+    );
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    _step.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => RepaintBoundary(
+    child: SizedBox.square(
+      dimension: 26,
+      child: ValueListenableBuilder<int>(
+        valueListenable: _step,
+        builder: (context, step, _) =>
+            CustomPaint(painter: _SpinnerPainter(step * 2 * math.pi / _steps)),
+      ),
+    ),
+  );
+}
+
+class _SpinnerPainter extends CustomPainter {
+  const _SpinnerPainter(this.angle);
+
+  final double angle;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final paint = Paint()
+      ..color = const Color(0xFF8FB7FF)
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 2.5
+      ..strokeCap = StrokeCap.round;
+    canvas.drawArc(
+      (Offset.zero & size).deflate(2),
+      angle,
+      math.pi * 1.4,
+      false,
+      paint,
+    );
+  }
+
+  @override
+  bool shouldRepaint(_SpinnerPainter old) => old.angle != angle;
 }
