@@ -34,7 +34,7 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2.23.0
+      - uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2.24.0
         with:
           channel: stable
           flutter-version: '3.50.0'
@@ -53,7 +53,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2.23.0
+      - uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2.24.0
         with:
           channel: stable
           flutter-version: '3.50.0'
@@ -62,9 +62,9 @@ jobs:
       - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
       - run: flutter pub get
       - name: Compilar APK universal
-        run: flutter build apk --release --obfuscate --split-debug-info=build/symbols --build-name "$RELEASE_VERSION" --build-number "$RELEASE_BUILD_NUMBER"
+        run: flutter build apk --release --obfuscate --split-debug-info=build/symbols/universal --build-name "$RELEASE_VERSION" --build-number "$RELEASE_BUILD_NUMBER"
       - name: Compilar APKs por ABI
-        run: flutter build apk --release --split-per-abi --obfuscate --split-debug-info=build/symbols --build-name "$RELEASE_VERSION" --build-number "$RELEASE_BUILD_NUMBER"
+        run: flutter build apk --release --split-per-abi --obfuscate --split-debug-info=build/symbols/abi --build-name "$RELEASE_VERSION" --build-number "$RELEASE_BUILD_NUMBER"
       - name: Preparar e validar APKs
         run: |
           set -euo pipefail
@@ -91,7 +91,7 @@ jobs:
           retention-days: 7
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: android-apk
+          name: release-android-apk
           path: dist/*.apk
           if-no-files-found: error
           compression-level: 0
@@ -106,7 +106,7 @@ jobs:
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2.23.0
+      - uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2.24.0
         with:
           channel: stable
           flutter-version: '3.50.0'
@@ -156,7 +156,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          sudo dpkg -i dist/*.deb
+          sudo apt-get install -y ./dist/*.deb
           test -x /opt/rtsp-hub/RTSPHub
           set +e
           timeout 12s xvfb-run -a rtsp-hub --config
@@ -171,9 +171,20 @@ jobs:
           set -e
           test "$portable_exit" -eq 124
           rm -rf "$portable_root"
+      - name: Testar o pacote em Debian 13
+        shell: bash
+        run: |
+          docker run --rm -v "$PWD/dist:/packages:ro" debian:13-slim sh -ec '
+            apt-get update -qq
+            apt-get install -y --no-install-recommends /packages/*.deb \
+              xvfb xauth dbus-x11 libegl-mesa0 libglx-mesa0 libgl1-mesa-dri
+            status=0
+            timeout 12s dbus-run-session -- xvfb-run -a rtsp-hub --config || status=$?
+            test "$status" -eq 124
+          '
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: ubuntu-installer
+          name: release-ubuntu-installer
           path: |
             dist/*.deb
             dist/*.tar.gz
@@ -190,7 +201,7 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2.23.0
+      - uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2.24.0
         with:
           channel: stable
           flutter-version: '3.50.0'
@@ -266,7 +277,7 @@ jobs:
           Stop-Process -Id $process.Id -Force
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: windows-installer
+          name: release-windows-installer
           path: |
             dist/*.exe
             dist/*.zip
@@ -287,6 +298,7 @@ jobs:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           path: release-assets
+          pattern: release-*
           merge-multiple: true
       - name: Gerar notas da release
         env:

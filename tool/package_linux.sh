@@ -56,6 +56,9 @@ while ((${#queue[@]})); do
     dependency_name="$(basename "$dependency")"
     case "$dependency_name" in
       libc.so.*|libm.so.*|libpthread.so.*|libdl.so.*|librt.so.*|libresolv.so.*|libutil.so.*|libanl.so.*|ld-linux*.so.*|linux-vdso.so.*) continue ;;
+      # Mesa and vendor GPU drivers are loaded from the host at runtime.
+      # Their loader and C++ runtime must also come from the host.
+      libEGL.so.*|libGL.so.*|libGLX.so.*|libGLdispatch.so.*|libGLESv*.so.*|libOpenGL.so.*|libgbm.so.*|libdrm*.so.*|libva*.so.*|libstdc++.so.*|libgcc_s.so.*) continue ;;
     esac
     queue+=("$dependency")
   done < <(ldd "$source" 2>/dev/null | awk '/=> \// { print $3 } /^\// { print $1 }')

@@ -55,7 +55,8 @@ Version: $version
 Section: video
 Priority: optional
 Architecture: amd64
-Depends: libc6, libstdc++6
+Depends: libc6, libstdc++6, libgcc-s1, libegl1, libgl1, libgles2, libgbm1, libdrm2, libva2, libva-drm2, libva-x11-2, libva-wayland2
+Recommends: libegl-mesa0, libgl1-mesa-dri
 Replaces: rtsp-view
 Conflicts: rtsp-view
 Maintainer: RTSP Hub
