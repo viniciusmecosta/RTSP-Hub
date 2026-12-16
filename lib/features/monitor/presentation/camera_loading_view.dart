@@ -23,7 +23,6 @@ class CameraLoadingView extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final loading = status == CameraPlaybackStatus.connecting;
     final title = switch (status) {
       CameraPlaybackStatus.idle => 'Preparando câmera',
       CameraPlaybackStatus.connecting => 'Conectando à câmera',
@@ -86,21 +85,9 @@ class CameraLoadingView extends StatelessWidget {
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    if (!tiny &&
-                        loading &&
-                        !MediaQuery.disableAnimationsOf(context))
-                      const SizedBox.square(
-                        dimension: 22,
-                        child: CircularProgressIndicator(
-                          strokeWidth: 2,
-                          color: Color(0xFF8FB7FF),
-                        ),
-                      )
-                    else if (!tiny && status != CameraPlaybackStatus.error)
-                      Icon(
-                        status == CameraPlaybackStatus.reconnecting
-                            ? Icons.sync_problem_outlined
-                            : Icons.videocam_outlined,
+                    if (!tiny && status != CameraPlaybackStatus.error)
+                      const Icon(
+                        Icons.videocam_outlined,
                         size: 24,
                         color: Color(0xFF8FB7FF),
                       ),
@@ -162,43 +149,88 @@ class CameraLoadingView extends StatelessWidget {
   }
 }
 
+class _SharedSpinnerClock {
+  static const int steps = 12;
+  static const Duration interval = Duration(milliseconds: 150);
+
+  static final ValueNotifier<int> tick = ValueNotifier<int>(0);
+  static Timer? _timer;
+  static int _subscribers = 0;
+
+  static int get subscribers => _subscribers;
+  static bool get isRunning => _timer?.isActive ?? false;
+
+  static void acquire() {
+    _subscribers++;
+    if (_subscribers == 1) {
+      _timer = Timer.periodic(interval, (_) {
+        tick.value = (tick.value + 1) % steps;
+      });
+    }
+  }
+
+  static void release() {
+    if (_subscribers <= 0) return;
+    _subscribers--;
+    if (_subscribers == 0) {
+      _timer?.cancel();
+      _timer = null;
+    }
+  }
+}
+
 class CameraLoadingSpinner extends StatefulWidget {
   const CameraLoadingSpinner({super.key});
+
+  @visibleForTesting
+  static int get activeSubscribers => _SharedSpinnerClock.subscribers;
+
+  @visibleForTesting
+  static bool get hasActiveClock => _SharedSpinnerClock.isRunning;
 
   @override
   State<CameraLoadingSpinner> createState() => _CameraLoadingSpinnerState();
 }
 
 class _CameraLoadingSpinnerState extends State<CameraLoadingSpinner> {
-  static const _steps = 12;
-  final _step = ValueNotifier<int>(0);
-  Timer? _timer;
+  bool _subscribed = false;
 
   @override
-  void initState() {
-    super.initState();
-    _timer = Timer.periodic(
-      const Duration(milliseconds: 110),
-      (_) => _step.value = (_step.value + 1) % _steps,
-    );
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final enabled = TickerMode.valuesOf(context).enabled;
+    if (enabled && !_subscribed) {
+      _subscribed = true;
+      _SharedSpinnerClock.acquire();
+    } else if (!enabled && _subscribed) {
+      _subscribed = false;
+      _SharedSpinnerClock.release();
+    }
   }
 
   @override
   void dispose() {
-    _timer?.cancel();
-    _step.dispose();
+    if (_subscribed) {
+      _subscribed = false;
+      _SharedSpinnerClock.release();
+    }
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) => RepaintBoundary(
     child: SizedBox.square(
-      dimension: 26,
-      child: ValueListenableBuilder<int>(
-        valueListenable: _step,
-        builder: (context, step, _) =>
-            CustomPaint(painter: _SpinnerPainter(step * 2 * math.pi / _steps)),
-      ),
+      dimension: 28,
+      child: _subscribed
+          ? ValueListenableBuilder<int>(
+              valueListenable: _SharedSpinnerClock.tick,
+              builder: (context, step, _) => CustomPaint(
+                painter: _SpinnerPainter(
+                  step * 2 * math.pi / _SharedSpinnerClock.steps,
+                ),
+              ),
+            )
+          : const CustomPaint(painter: _SpinnerPainter(0)),
     ),
   );
 }
@@ -208,20 +240,22 @@ class _SpinnerPainter extends CustomPainter {
 
   final double angle;
 
+  static final Paint _trackPaint = Paint()
+    ..color = const Color(0x338FB7FF)
+    ..style = PaintingStyle.stroke
+    ..strokeWidth = 2.5;
+
+  static final Paint _arcPaint = Paint()
+    ..color = const Color(0xFF8FB7FF)
+    ..style = PaintingStyle.stroke
+    ..strokeWidth = 2.5
+    ..strokeCap = StrokeCap.round;
+
   @override
   void paint(Canvas canvas, Size size) {
-    final paint = Paint()
-      ..color = const Color(0xFF8FB7FF)
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 2.5
-      ..strokeCap = StrokeCap.round;
-    canvas.drawArc(
-      (Offset.zero & size).deflate(2),
-      angle,
-      math.pi * 1.4,
-      false,
-      paint,
-    );
+    final rect = (Offset.zero & size).deflate(2);
+    canvas.drawArc(rect, 0, math.pi * 2, false, _trackPaint);
+    canvas.drawArc(rect, angle, math.pi * 1.35, false, _arcPaint);
   }
 
   @override

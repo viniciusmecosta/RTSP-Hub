@@ -66,4 +66,53 @@ void main() {
     expect(retried, isTrue);
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets('compartilha um unico relogio e pausa com TickerMode desligado', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      const MaterialApp(
+        home: Scaffold(
+          body: Row(
+            children: [
+              SizedBox(
+                width: 100,
+                height: 80,
+                child: CameraLoadingView(
+                  status: CameraPlaybackStatus.connecting,
+                ),
+              ),
+              SizedBox(
+                width: 100,
+                height: 80,
+                child: CameraLoadingView(
+                  status: CameraPlaybackStatus.reconnecting,
+                ),
+              ),
+              TickerMode(
+                enabled: false,
+                child: SizedBox(
+                  width: 100,
+                  height: 80,
+                  child: CameraLoadingView(
+                    status: CameraPlaybackStatus.connecting,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+
+    expect(CameraLoadingSpinner.activeSubscribers, 2);
+    expect(CameraLoadingSpinner.hasActiveClock, isTrue);
+
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(tester.takeException(), isNull);
+
+    await tester.pumpWidget(const MaterialApp(home: Scaffold()));
+    expect(CameraLoadingSpinner.activeSubscribers, 0);
+    expect(CameraLoadingSpinner.hasActiveClock, isFalse);
+  });
 }

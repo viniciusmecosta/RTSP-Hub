@@ -20,7 +20,7 @@ class MonitorCameraTile extends StatelessWidget {
     this.autofocus = false,
     this.fitMode = 'smart',
     this.labelMode = 'name',
-    this.showMenu = true,
+    this.showMenu = false,
     this.simpleMode = false,
     required this.onRetry,
     super.key,
@@ -81,6 +81,7 @@ class MonitorCameraTile extends StatelessWidget {
         fit: BoxFit.contain,
         fill: Colors.black,
         controls: NoVideoControls,
+        wakelock: false,
       );
     }
     if (fitMode == 'fill') {
@@ -89,6 +90,7 @@ class MonitorCameraTile extends StatelessWidget {
         fit: BoxFit.fill,
         fill: Colors.black,
         controls: NoVideoControls,
+        wakelock: false,
       );
     }
     final targetAspectRatio = _videoAspectRatio();
@@ -109,6 +111,7 @@ class MonitorCameraTile extends StatelessWidget {
                 fit: BoxFit.fill,
                 fill: Colors.black,
                 controls: NoVideoControls,
+                wakelock: false,
               ),
             ),
           ),

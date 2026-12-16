@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:math';
+import 'dart:ui' show Rect;
 
 import 'package:flutter/foundation.dart';
 import 'package:media_kit/media_kit.dart';
@@ -76,6 +77,21 @@ class RtspSession extends ChangeNotifier {
   bool authenticationFailed = false;
   String? _hardwareDecoder;
   int? _droppedFrames;
+
+  static bool hasRenderableFrame({
+    required Rect? videoRect,
+    required int? videoWidth,
+    required int? videoHeight,
+  }) {
+    final hasRect =
+        videoRect != null && videoRect.width > 1.0 && videoRect.height > 1.0;
+    final hasDimensions =
+        videoWidth != null &&
+        videoWidth > 0 &&
+        videoHeight != null &&
+        videoHeight > 0;
+    return hasRect && hasDimensions;
+  }
 
   Player? get player => _player;
   VideoController? get videoController => _videoController;
@@ -298,7 +314,11 @@ class RtspSession extends ChangeNotifier {
       await player.setAudioTrack(AudioTrack.no());
       final controller = _videoController;
       if (controller == null || generation != _generation || _disposed) return;
-      await controller.waitUntilFirstFrameRendered.timeout(firstFrameTimeout);
+      await _waitForFirstRenderableFrame(
+        player,
+        controller,
+        generation,
+      ).timeout(firstFrameTimeout);
       if (generation == _generation && !_disposed) {
         await _decodeBudget?.setBackground(_background);
         if (generation != _generation || _disposed) return;
@@ -322,6 +342,40 @@ class RtspSession extends ChangeNotifier {
       }
     } finally {
       lease?.release();
+    }
+  }
+
+  Future<void> _waitForFirstRenderableFrame(
+    Player player,
+    VideoController controller,
+    int generation,
+  ) async {
+    await controller.waitUntilFirstFrameRendered;
+    if (generation != _generation || _disposed) return;
+    bool isReady() => hasRenderableFrame(
+      videoRect: controller.rect.value,
+      videoWidth: player.state.width,
+      videoHeight: player.state.height,
+    );
+    if (isReady()) return;
+    final completer = Completer<void>();
+    void check() {
+      if (!completer.isCompleted &&
+          (generation != _generation || _disposed || isReady())) {
+        completer.complete();
+      }
+    }
+
+    controller.rect.addListener(check);
+    final widthSub = player.stream.width.listen((_) => check());
+    final heightSub = player.stream.height.listen((_) => check());
+    try {
+      check();
+      await completer.future;
+    } finally {
+      controller.rect.removeListener(check);
+      await widthSub.cancel();
+      await heightSub.cancel();
     }
   }
 
