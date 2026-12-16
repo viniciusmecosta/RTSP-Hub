@@ -44,6 +44,35 @@ class CameraLoadingView extends StatelessWidget {
         retryDelay == null || status != CameraPlaybackStatus.reconnecting
         ? explanation
         : '$explanation · Nova tentativa em ${retryDelay!.inSeconds} s';
+    final waiting =
+        status == CameraPlaybackStatus.idle ||
+        status == CameraPlaybackStatus.connecting ||
+        status == CameraPlaybackStatus.playing ||
+        status == CameraPlaybackStatus.reconnecting;
+    if (waiting) {
+      return ColoredBox(
+        color: const Color(0xFF0D1725),
+        child: Center(
+          child: Semantics(
+            liveRegion: true,
+            label: title,
+            child: MediaQuery.disableAnimationsOf(context)
+                ? const Icon(
+                    Icons.videocam_outlined,
+                    size: 24,
+                    color: Color(0xFF8FB7FF),
+                  )
+                : const SizedBox.square(
+                    dimension: 26,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 2.5,
+                      color: Color(0xFF8FB7FF),
+                    ),
+                  ),
+          ),
+        ),
+      );
+    }
     return LayoutBuilder(
       builder: (context, constraints) {
         final compact =

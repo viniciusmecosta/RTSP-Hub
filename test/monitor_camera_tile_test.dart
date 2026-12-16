@@ -44,10 +44,11 @@ void main() {
           ),
         ),
       );
-      await tester.pumpAndSettle();
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 3));
+      await tester.pump();
 
-      expect(find.text('Reconectando à câmera'), findsOneWidget);
-      expect(find.byType(CircularProgressIndicator), findsNothing);
+      expect(find.byType(CircularProgressIndicator), findsOneWidget);
       expect(tester.takeException(), isNull);
     },
   );
@@ -151,7 +152,9 @@ void main() {
         ),
       );
       await tester.tap(find.byTooltip('Opções da câmera'));
-      await tester.pumpAndSettle();
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 3));
+      await tester.pump();
       final icon = tester.widget<Icon>(
         find.byIcon(Icons.radio_button_unchecked),
       );

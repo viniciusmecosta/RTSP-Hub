@@ -30,11 +30,12 @@ void main() {
   testWidgets('mostra carregamento compacto sem estouro', (tester) async {
     await tester.pumpWidget(app(status: CameraPlaybackStatus.connecting));
 
-    expect(find.text('Conectando à câmera'), findsOneWidget);
+    expect(find.byType(CircularProgressIndicator), findsOneWidget);
+    expect(find.text('Conectando à câmera'), findsNothing);
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('explica reconexão e prazo sem esconder o erro', (tester) async {
+  testWidgets('mostra só o indicador ao reconectar', (tester) async {
     await tester.pumpWidget(
       app(
         status: CameraPlaybackStatus.reconnecting,
@@ -44,9 +45,9 @@ void main() {
       ),
     );
 
-    expect(find.text('Reconectando à câmera'), findsOneWidget);
-    expect(find.textContaining('Nova tentativa em 4 s'), findsOneWidget);
-    expect(find.byType(CircularProgressIndicator), findsNothing);
+    expect(find.byType(CircularProgressIndicator), findsOneWidget);
+    expect(find.text('Reconectando à câmera'), findsNothing);
+    expect(find.textContaining('Nova tentativa'), findsNothing);
     expect(tester.takeException(), isNull);
   });
 

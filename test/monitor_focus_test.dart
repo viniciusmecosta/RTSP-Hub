@@ -115,7 +115,9 @@ Future<({AppStore store, List<_Session> sessions})> _openMonitor(
       ),
     ),
   );
-  await tester.pumpAndSettle();
+  await tester.pump();
+      await tester.pump(const Duration(seconds: 3));
+      await tester.pump();
   return (store: store, sessions: sessions);
 }
 
@@ -131,28 +133,38 @@ void main() {
     final tile = find.byKey(const ValueKey('monitor-camera-slot-0'));
     await tester.tap(tile);
     await tester.pump(const Duration(milliseconds: 350));
-    await tester.pumpAndSettle();
+    await tester.pump();
+      await tester.pump(const Duration(seconds: 3));
+      await tester.pump();
     expect(find.text('Câmera da posição 1'), findsOneWidget);
     await tester.tap(find.byTooltip('Fechar seleção'));
-    await tester.pumpAndSettle();
+    await tester.pump();
+      await tester.pump(const Duration(seconds: 3));
+      await tester.pump();
     await tester.tap(tile);
     await tester.pump(const Duration(milliseconds: 50));
     await tester.tap(tile);
-    await tester.pumpAndSettle();
+    await tester.pump();
+      await tester.pump(const Duration(seconds: 3));
+      await tester.pump();
     final playing = monitor.sessions.where((s) => !s.released).toList();
     expect(playing.length, 1);
     expect(playing.single.useMainStream, isTrue);
     await tester.tap(tile);
     await tester.pump(const Duration(milliseconds: 50));
     await tester.tap(tile);
-    await tester.pumpAndSettle();
+    await tester.pump();
+      await tester.pump(const Duration(seconds: 3));
+      await tester.pump();
     expect(monitor.sessions.where((s) => !s.released).length, 4);
     expect(
       monitor.sessions.where((s) => !s.released).every((s) => !s.useMainStream),
       isTrue,
     );
     await tester.pumpWidget(const SizedBox());
-    await tester.pumpAndSettle();
+    await tester.pump();
+      await tester.pump(const Duration(seconds: 3));
+      await tester.pump();
   });
 
   testWidgets('an empty page cannot focus a camera from another page', (
@@ -162,22 +174,32 @@ void main() {
     await monitor.store.updateSettings(monitorPageSize: 2);
     await monitor.store.setSlot(0, null);
     await monitor.store.setSlot(1, null);
-    await tester.pumpAndSettle();
+    await tester.pump();
+      await tester.pump(const Duration(seconds: 3));
+      await tester.pump();
     await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
-    await tester.pumpAndSettle();
+    await tester.pump();
+      await tester.pump(const Duration(seconds: 3));
+      await tester.pump();
     await tester.tap(find.byTooltip('Ampliar câmera selecionada'));
-    await tester.pumpAndSettle();
+    await tester.pump();
+      await tester.pump(const Duration(seconds: 3));
+      await tester.pump();
     expect(find.byTooltip('Voltar à grade'), findsNothing);
     expect(monitor.sessions.where((s) => !s.released), isEmpty);
     await tester.tap(find.byTooltip('Próxima página'));
-    await tester.pumpAndSettle();
+    await tester.pump();
+      await tester.pump(const Duration(seconds: 3));
+      await tester.pump();
     expect(monitor.sessions.where((s) => !s.released).length, 2);
     expect(
       monitor.sessions.where((s) => !s.released).every((s) => !s.isBackground),
       isTrue,
     );
     await tester.pumpWidget(const SizedBox());
-    await tester.pumpAndSettle();
+    await tester.pump();
+      await tester.pump(const Duration(seconds: 3));
+      await tester.pump();
   });
 
   for (final size in [
@@ -218,7 +240,9 @@ void main() {
           for (var iteration = 0; iteration < 3; iteration++) {
             final slot = find.byKey(ValueKey('monitor-camera-slot-$iteration'));
             await tester.tap(slot);
-            await tester.pumpAndSettle();
+            await tester.pump();
+      await tester.pump(const Duration(seconds: 3));
+      await tester.pump();
             expect(find.byType(MonitorCameraTile), findsOneWidget);
             expect(tester.getRect(slot), Offset.zero & size);
             expect(monitor.sessions.length, 4);
@@ -263,7 +287,9 @@ void main() {
             } else {
               await tester.tap(find.byTooltip('Voltar à grade'));
             }
-            await tester.pumpAndSettle();
+            await tester.pump();
+      await tester.pump(const Duration(seconds: 3));
+      await tester.pump();
             expect(find.byType(MonitorCameraTile), findsNWidgets(4));
             expect(
               monitor.sessions.every(
@@ -278,7 +304,9 @@ void main() {
             }
           }
           await tester.pumpWidget(const SizedBox());
-          await tester.pumpAndSettle();
+          await tester.pump();
+      await tester.pump(const Duration(seconds: 3));
+      await tester.pump();
           expect(monitor.sessions.every((s) => s.released), isTrue);
           expect(tester.takeException(), isNull);
         },
@@ -296,17 +324,25 @@ void main() {
     expect(monitor.sessions.every((session) => session.starts == 1), isTrue);
     final healthy = find.byKey(const ValueKey('monitor-camera-slot-1'));
     await tester.tap(healthy);
-    await tester.pumpAndSettle();
+    await tester.pump();
+      await tester.pump(const Duration(seconds: 3));
+      await tester.pump();
     monitor.sessions.first.status.value = CameraPlaybackStatus.error;
     monitor.sessions.first.error.value = 'Sem conexão';
-    await tester.pumpAndSettle();
+    await tester.pump();
+      await tester.pump(const Duration(seconds: 3));
+      await tester.pump();
     expect(find.byType(MonitorCameraTile), findsOneWidget);
     await tester.binding.handlePopRoute();
-    await tester.pumpAndSettle();
+    await tester.pump();
+      await tester.pump(const Duration(seconds: 3));
+      await tester.pump();
     expect(find.byType(MonitorCameraTile), findsNWidgets(4));
     expect(monitor.sessions.every((s) => s.starts == 1 && !s.released), isTrue);
     await tester.pumpWidget(const SizedBox());
-    await tester.pumpAndSettle();
+    await tester.pump();
+      await tester.pump(const Duration(seconds: 3));
+      await tester.pump();
     expect(blocked.isCompleted, isTrue);
   });
 
@@ -316,14 +352,20 @@ void main() {
     final monitor = await _openMonitor(tester);
     final slot = find.byKey(const ValueKey('monitor-camera-slot-0'));
     await tester.tap(slot);
-    await tester.pumpAndSettle();
+    await tester.pump();
+      await tester.pump(const Duration(seconds: 3));
+      await tester.pump();
     await tester.tap(find.byKey(const ValueKey('monitor-stream-hd')));
-    await tester.pumpAndSettle();
+    await tester.pump();
+      await tester.pump(const Duration(seconds: 3));
+      await tester.pump();
     expect(monitor.sessions.length, 8);
     expect(monitor.sessions.take(4).every((s) => s.released), isTrue);
     expect(monitor.sessions.skip(4).every((s) => s.useMainStream), isTrue);
     await tester.binding.handlePopRoute();
-    await tester.pumpAndSettle();
+    await tester.pump();
+      await tester.pump(const Duration(seconds: 3));
+      await tester.pump();
     expect(monitor.sessions.length, 8);
     expect(find.byType(MonitorCameraTile), findsNWidgets(4));
     expect(
@@ -331,7 +373,9 @@ void main() {
       isTrue,
     );
     await tester.pumpWidget(const SizedBox());
-    await tester.pumpAndSettle();
+    await tester.pump();
+      await tester.pump(const Duration(seconds: 3));
+      await tester.pump();
   });
 
   testWidgets('backgrounding the app releases sessions and resumes only once', (
@@ -339,18 +383,28 @@ void main() {
   ) async {
     final monitor = await _openMonitor(tester);
     await tester.tap(find.byKey(const ValueKey('monitor-camera-slot-1')));
-    await tester.pumpAndSettle();
+    await tester.pump();
+      await tester.pump(const Duration(seconds: 3));
+      await tester.pump();
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
-    await tester.pumpAndSettle();
+    await tester.pump();
+      await tester.pump(const Duration(seconds: 3));
+      await tester.pump();
     expect(monitor.sessions.every((s) => s.released), isTrue);
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
-    await tester.pumpAndSettle();
+    await tester.pump();
+      await tester.pump(const Duration(seconds: 3));
+      await tester.pump();
     expect(monitor.sessions.length, 8);
     expect(monitor.sessions.skip(4).where((s) => s.isBackground).length, 3);
     await tester.binding.handlePopRoute();
-    await tester.pumpAndSettle();
+    await tester.pump();
+      await tester.pump(const Duration(seconds: 3));
+      await tester.pump();
     expect(monitor.sessions.length, 8);
     await tester.pumpWidget(const SizedBox());
-    await tester.pumpAndSettle();
+    await tester.pump();
+      await tester.pump(const Duration(seconds: 3));
+      await tester.pump();
   });
 }
