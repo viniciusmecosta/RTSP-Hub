@@ -15,11 +15,12 @@ concurrency:
 jobs:
   metadata:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     outputs:
       version: ${{ steps.version.outputs.version }}
       build_number: ${{ steps.version.outputs.build_number }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
       - run: python3 -m unittest discover -s tool/tests
       - name: Validar versão da release
         id: version
@@ -28,24 +29,42 @@ jobs:
           RELEASE_BUILD_NUMBER: ${{ github.run_number }}
         run: python3 tool/release_version.py
 
+  checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2.23.0
+        with:
+          channel: stable
+          flutter-version: '3.50.0'
+          cache: true
+          pub-cache: true
+      - run: flutter pub get
+      - run: flutter analyze
+      - run: flutter test
+
   android:
     needs: metadata
+    timeout-minutes: 40
     env:
       RELEASE_VERSION: ${{ needs.metadata.outputs.version }}
       RELEASE_BUILD_NUMBER: ${{ needs.metadata.outputs.build_number }}
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
-      - uses: subosito/flutter-action@v2.23.0
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2.23.0
         with:
           channel: stable
           flutter-version: '3.50.0'
           cache: true
+          pub-cache: true
+      - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
       - run: flutter pub get
       - name: Compilar APK universal
-        run: flutter build apk --release --build-name "$RELEASE_VERSION" --build-number "$RELEASE_BUILD_NUMBER"
+        run: flutter build apk --release --obfuscate --split-debug-info=build/symbols --build-name "$RELEASE_VERSION" --build-number "$RELEASE_BUILD_NUMBER"
       - name: Compilar APKs por ABI
-        run: flutter build apk --release --split-per-abi --build-name "$RELEASE_VERSION" --build-number "$RELEASE_BUILD_NUMBER"
+        run: flutter build apk --release --split-per-abi --obfuscate --split-debug-info=build/symbols --build-name "$RELEASE_VERSION" --build-number "$RELEASE_BUILD_NUMBER"
       - name: Preparar e validar APKs
         run: |
           set -euo pipefail
@@ -63,7 +82,14 @@ jobs:
             test "$("$analyzer" manifest version-name "$apk")" = "$RELEASE_VERSION"
             test "$("$analyzer" manifest version-code "$apk")" = "$RELEASE_BUILD_NUMBER"
           done
-      - uses: actions/upload-artifact@v4
+      - name: Guardar símbolos de crash do Android
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: android-symbols
+          path: build/symbols/
+          if-no-files-found: error
+          retention-days: 7
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: android-apk
           path: dist/*.apk
@@ -73,21 +99,22 @@ jobs:
 
   ubuntu:
     needs: metadata
+    timeout-minutes: 40
     env:
       RELEASE_VERSION: ${{ needs.metadata.outputs.version }}
       RELEASE_BUILD_NUMBER: ${{ needs.metadata.outputs.build_number }}
     runs-on: ubuntu-22.04
     steps:
-      - uses: actions/checkout@v5
-      - uses: subosito/flutter-action@v2.23.0
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2.23.0
         with:
           channel: stable
           flutter-version: '3.50.0'
           cache: true
+          pub-cache: true
       - name: Instalar dependências de compilação
-        run: sudo apt-get update && sudo apt-get install -y clang cmake ninja-build pkg-config libgtk-3-dev libmpv-dev libepoxy-dev libsecret-1-dev dpkg-dev
+        run: sudo apt-get update && sudo apt-get install -y clang cmake ninja-build pkg-config libgtk-3-dev libmpv-dev libepoxy-dev libsecret-1-dev dpkg-dev xvfb
       - run: flutter pub get
-      - run: flutter analyze && flutter test
       - name: Criar pacote Debian
         run: tool/package_linux_deb.sh
       - name: Preparar pacote portátil Linux
@@ -129,15 +156,22 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          sudo apt-get install -y xvfb
           sudo dpkg -i dist/*.deb
           test -x /opt/rtsp-hub/RTSPHub
           set +e
           timeout 12s xvfb-run -a rtsp-hub --config
-          exit_code=$?
+          deb_exit=$?
           set -e
-          test "$exit_code" -eq 124
-      - uses: actions/upload-artifact@v4
+          test "$deb_exit" -eq 124
+          portable_root="$(mktemp -d)"
+          tar -xzf dist/*.tar.gz -C "$portable_root"
+          set +e
+          timeout 12s xvfb-run -a "$portable_root/rtsp-hub-linux-x64/RTSPHub" --config
+          portable_exit=$?
+          set -e
+          test "$portable_exit" -eq 124
+          rm -rf "$portable_root"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: ubuntu-installer
           path: |
@@ -149,17 +183,19 @@ jobs:
 
   windows:
     needs: metadata
+    timeout-minutes: 40
     env:
       RELEASE_VERSION: ${{ needs.metadata.outputs.version }}
       RELEASE_BUILD_NUMBER: ${{ needs.metadata.outputs.build_number }}
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v5
-      - uses: subosito/flutter-action@v2.23.0
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2.23.0
         with:
           channel: stable
           flutter-version: '3.50.0'
           cache: true
+          pub-cache: true
       - run: flutter pub get
       - run: flutter build windows --release --build-name "$env:RELEASE_VERSION" --build-number "$env:RELEASE_BUILD_NUMBER"
       - name: Validar executável Windows
@@ -173,8 +209,33 @@ jobs:
       - name: Incluir runtime Visual C++ no aplicativo
         shell: pwsh
         run: ./tool/package_windows_runtime.ps1 -ReleaseDir build\windows\x64\runner\Release
+      - name: Criar pacote portátil Windows
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Compress-Archive -Path build\windows\x64\runner\Release\* -DestinationPath "dist\RTSP-Hub-$env:RELEASE_VERSION-windows-x64-portable.zip" -Force
+      - name: Validar pacote portátil Windows
+        shell: pwsh
+        run: |
+          $portable = Get-ChildItem dist\RTSP-Hub-*-windows-x64-portable.zip | Select-Object -First 1
+          if ($null -eq $portable -or $portable.Length -lt 1000000) { throw "Pacote portátil inválido ou vazio" }
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $archive = [System.IO.Compression.ZipFile]::OpenRead($portable.FullName)
+          try {
+            $entries = @($archive.Entries | ForEach-Object { $_.FullName })
+            foreach ($file in @('rtsp_hub.exe', 'flutter_windows.dll', 'libmpv-2.dll', 'msvcp140.dll', 'vcruntime140.dll', 'vcruntime140_1.dll')) {
+              if ($entries -notcontains $file) { throw "Arquivo ausente no pacote portátil: $file" }
+            }
+          } finally {
+            $archive.Dispose()
+          }
       - name: Instalar Inno Setup
-        run: choco install innosetup --no-progress -y
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (!(Test-Path $iscc)) {
+            choco install innosetup --no-progress -y
+          }
       - name: Criar instalador Windows
         shell: pwsh
         run: |
@@ -203,24 +264,27 @@ jobs:
           $process.Refresh()
           if ($process.HasExited) { throw "Aplicativo Windows encerrou ao abrir: $($process.ExitCode)" }
           Stop-Process -Id $process.Id -Force
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: windows-installer
-          path: dist/*.exe
+          path: |
+            dist/*.exe
+            dist/*.zip
           if-no-files-found: error
           compression-level: 0
           retention-days: 2
 
   publish:
-    needs: [android, ubuntu, windows]
+    needs: [checks, android, ubuntu, windows]
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           fetch-depth: 0
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           path: release-assets
           merge-multiple: true
@@ -231,12 +295,13 @@ jobs:
       - name: Conferir artefatos e gerar checksums
         run: |
           set -euo pipefail
-          test "$(find release-assets -maxdepth 1 -type f | wc -l)" -eq 7
+          test "$(find release-assets -maxdepth 1 -type f | wc -l)" -eq 8
           test "$(find release-assets -maxdepth 1 -name '*.apk' | wc -l)" -eq 4
           test "$(find release-assets -maxdepth 1 -name '*.deb' | wc -l)" -eq 1
           test "$(find release-assets -maxdepth 1 -name '*.tar.gz' | wc -l)" -eq 1
           test "$(find release-assets -maxdepth 1 -name '*.exe' | wc -l)" -eq 1
-          (cd release-assets && sha256sum *.apk *.deb *.tar.gz *.exe > SHA256SUMS)
+          test "$(find release-assets -maxdepth 1 -name '*.zip' | wc -l)" -eq 1
+          (cd release-assets && sha256sum *.apk *.deb *.tar.gz *.exe *.zip > SHA256SUMS)
       - name: Criar release e anexar instaladores
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

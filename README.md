@@ -136,9 +136,10 @@ flutter run -d android
 
 ## Pacotes e Releases
 
-Os instaladores finais são gerados pela automação do repositório a cada nova tag de versão:
+Os instaladores finais são gerados pela automação do repositório a cada nova tag de versão (`vMAJOR.MINOR.PATCH`):
 
-- **Linux:** pacote `.deb` com bibliotecas de vídeo integradas (não requer instalar `libmpv` à parte).
-- **Android:** aplicativo em formato `.apk` pronto para instalação.
-- **Windows:** instalador `.exe` x64 com runtimes de vídeo e Visual C++ embutidos.
+- **Android:** APK universal e APKs por ABI (`armeabi-v7a`, `arm64-v8a`, `x86_64`), com código ofuscado e símbolos de crash guardados por 7 dias nos artefatos da execução.
+- **Linux (x64):** pacote `.deb` e pacote portátil `.tar.gz`, ambos com bibliotecas de vídeo integradas (não requerem instalar `libmpv` à parte).
+- **Windows (x64):** instalador `.exe` e pacote portátil `.zip`, com runtimes de vídeo e Visual C++ embutidos.
+- **Integridade:** `SHA256SUMS` com os hashes de todos os instaladores; as notas da release são geradas a partir dos commits da versão.
 

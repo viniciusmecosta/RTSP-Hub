@@ -66,7 +66,8 @@ def render_release_notes(tag, subjects, version):
         f'`RTSP-Hub-{version}-android-x86_64.apk`',
         f'- **Linux (x64):** `rtsp-hub_{version}_amd64.deb` (Ubuntu/Debian) ou '
         f'`RTSP-Hub-{version}-linux-x64.tar.gz` (portátil)',
-        f'- **Windows (x64):** `RTSP-Hub-Setup-{version}-x64.exe`',
+        f'- **Windows (x64):** `RTSP-Hub-Setup-{version}-x64.exe` (instalador) ou '
+        f'`RTSP-Hub-{version}-windows-x64-portable.zip` (portátil)',
         '- **Integridade:** `SHA256SUMS`',
         '',
     ])

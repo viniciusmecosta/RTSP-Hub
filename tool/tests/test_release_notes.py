@@ -37,6 +37,7 @@ class ReleaseNotesTest(unittest.TestCase):
         self.assertIn('rtsp-hub_0.1.0_amd64.deb', notes)
         self.assertIn('RTSP-Hub-0.1.0-linux-x64.tar.gz', notes)
         self.assertIn('RTSP-Hub-Setup-0.1.0-x64.exe', notes)
+        self.assertIn('RTSP-Hub-0.1.0-windows-x64-portable.zip', notes)
         self.assertIn('SHA256SUMS', notes)
 
     def test_empty_history_still_produces_installer_section(self):
