@@ -6,11 +6,11 @@ on:
       - 'v*'
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: release-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   metadata:
@@ -42,20 +42,31 @@ jobs:
           flutter-version: '3.50.0'
           cache: true
       - run: flutter pub get
-      - run: flutter build apk --release --build-name "$RELEASE_VERSION" --build-number "$RELEASE_BUILD_NUMBER"
-      - name: Validar APK Android
+      - name: Compilar APK universal
+        run: flutter build apk --release --build-name "$RELEASE_VERSION" --build-number "$RELEASE_BUILD_NUMBER"
+      - name: Compilar APKs por ABI
+        run: flutter build apk --release --split-per-abi --build-name "$RELEASE_VERSION" --build-number "$RELEASE_BUILD_NUMBER"
+      - name: Preparar e validar APKs
         run: |
           set -euo pipefail
-          apk=build/app/outputs/flutter-apk/app-release.apk
-          test -s "$apk"
+          mkdir -p dist
+          outputs=build/app/outputs/flutter-apk
+          cp "$outputs/app-release.apk" "dist/RTSP-Hub-$RELEASE_VERSION-android-universal.apk"
+          for abi in armeabi-v7a arm64-v8a x86_64; do
+            cp "$outputs/app-$abi-release.apk" "dist/RTSP-Hub-$RELEASE_VERSION-android-$abi.apk"
+          done
+          test "$(find dist -maxdepth 1 -name '*.apk' | wc -l)" -eq 4
           analyzer="$(find "$ANDROID_HOME/cmdline-tools" -name apkanalyzer -type f -print -quit)"
           test -n "$analyzer"
-          test "$("$analyzer" manifest version-name "$apk")" = "$RELEASE_VERSION"
-          test "$("$analyzer" manifest version-code "$apk")" = "$RELEASE_BUILD_NUMBER"
+          for apk in dist/*.apk; do
+            test -s "$apk"
+            test "$("$analyzer" manifest version-name "$apk")" = "$RELEASE_VERSION"
+            test "$("$analyzer" manifest version-code "$apk")" = "$RELEASE_BUILD_NUMBER"
+          done
       - uses: actions/upload-artifact@v4
         with:
           name: android-apk
-          path: build/app/outputs/flutter-apk/app-release.apk
+          path: dist/*.apk
           if-no-files-found: error
           compression-level: 0
           retention-days: 2
@@ -79,7 +90,12 @@ jobs:
       - run: flutter analyze && flutter test
       - name: Criar pacote Debian
         run: tool/package_linux_deb.sh
-      - name: Validar pacote Debian
+      - name: Preparar pacote portátil Linux
+        shell: bash
+        run: |
+          set -euo pipefail
+          mv dist/rtsp-hub-linux-x64.tar.gz "dist/RTSP-Hub-$RELEASE_VERSION-linux-x64.tar.gz"
+      - name: Validar pacotes Linux
         shell: bash
         run: |
           set -euo pipefail
@@ -100,6 +116,15 @@ jobs:
           python3 -c 'import json,sys; info=json.load(open(sys.argv[1])); assert info["version"]==sys.argv[2]; assert info["build_number"]==sys.argv[3]' "$install_root/opt/rtsp-hub/data/flutter_assets/version.json" "$RELEASE_VERSION" "$RELEASE_BUILD_NUMBER"
           test -n "$(find "$install_root/opt/rtsp-hub/lib" -maxdepth 1 -name 'libmpv.so.*' -print -quit)"
           rm -rf "$install_root"
+          portable=(dist/*.tar.gz)
+          test -f "${portable[0]}"
+          portable_root="$(mktemp -d)"
+          tar -xzf "${portable[0]}" -C "$portable_root"
+          test -x "$portable_root/rtsp-hub-linux-x64/RTSPHub"
+          test -x "$portable_root/rtsp-hub-linux-x64/rtsp_hub"
+          test -n "$(find "$portable_root/rtsp-hub-linux-x64/lib" -maxdepth 1 -name 'libmpv.so.*' -print -quit)"
+          python3 -c 'import json,sys; info=json.load(open(sys.argv[1])); assert info["version"]==sys.argv[2]; assert info["build_number"]==sys.argv[3]' "$portable_root/rtsp-hub-linux-x64/data/flutter_assets/version.json" "$RELEASE_VERSION" "$RELEASE_BUILD_NUMBER"
+          rm -rf "$portable_root"
       - name: Testar instalação e abertura no Ubuntu
         shell: bash
         run: |
@@ -115,7 +140,9 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: ubuntu-installer
-          path: dist/*.deb
+          path: |
+            dist/*.deb
+            dist/*.tar.gz
           if-no-files-found: error
           compression-level: 0
           retention-days: 2
@@ -187,20 +214,29 @@ jobs:
   publish:
     needs: [android, ubuntu, windows]
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
       - uses: actions/download-artifact@v4
         with:
           path: release-assets
           merge-multiple: true
+      - name: Gerar notas da release
+        env:
+          TAG: ${{ github.ref_name }}
+        run: python3 tool/release_notes.py --tag "$TAG" --output release-notes.md
       - name: Conferir artefatos e gerar checksums
         run: |
           set -euo pipefail
-          test "$(find release-assets -maxdepth 1 -type f | wc -l)" -eq 3
-          test -n "$(find release-assets -maxdepth 1 -name '*.apk' -print -quit)"
-          test -n "$(find release-assets -maxdepth 1 -name '*.deb' -print -quit)"
-          test -n "$(find release-assets -maxdepth 1 -name '*.exe' -print -quit)"
-          (cd release-assets && sha256sum *.apk *.deb *.exe > SHA256SUMS)
+          test "$(find release-assets -maxdepth 1 -type f | wc -l)" -eq 7
+          test "$(find release-assets -maxdepth 1 -name '*.apk' | wc -l)" -eq 4
+          test "$(find release-assets -maxdepth 1 -name '*.deb' | wc -l)" -eq 1
+          test "$(find release-assets -maxdepth 1 -name '*.tar.gz' | wc -l)" -eq 1
+          test "$(find release-assets -maxdepth 1 -name '*.exe' | wc -l)" -eq 1
+          (cd release-assets && sha256sum *.apk *.deb *.tar.gz *.exe > SHA256SUMS)
       - name: Criar release e anexar instaladores
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -208,6 +244,7 @@ jobs:
         run: |
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" release-assets/* --clobber
+            gh release edit "$TAG" --notes-file release-notes.md
           else
-            gh release create "$TAG" release-assets/* --verify-tag --title "RTSP Hub $TAG" --notes "Instaladores para Windows e Ubuntu, além do APK para Android."
+            gh release create "$TAG" release-assets/* --verify-tag --title "RTSP Hub $TAG" --notes-file release-notes.md
           fi
