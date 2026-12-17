@@ -13,6 +13,7 @@ import 'shared/infrastructure/single_instance/single_instance_guard.dart';
 import 'shared/platform/linux_startup_service.dart';
 import 'shared/platform/device_environment.dart';
 import 'shared/platform/windows_startup_service.dart';
+import 'features/monitor/application/rtsp_session.dart';
 
 export 'app/app.dart' show MyApp, RtspHubApp, RtspViewApp;
 
@@ -66,9 +67,11 @@ Future<void> main(List<String> arguments) async {
       ),
     );
   }
+  final deviceEnvironment = await DeviceEnvironment.load();
+  RtspSession.televisionDevice = deviceEnvironment.isTelevision;
   runApp(
     RtspHubApp(
-      deviceEnvironment: await DeviceEnvironment.load(),
+      deviceEnvironment: deviceEnvironment,
       forceConfiguration:
           arguments.contains('--config') || arguments.contains('-c'),
       desktopWindowManager: desktop,

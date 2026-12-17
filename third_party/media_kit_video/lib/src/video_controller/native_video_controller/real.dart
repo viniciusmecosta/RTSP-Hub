@@ -98,7 +98,6 @@ class NativeVideoController extends PlatformVideoController {
         videoParamsWidth = width;
         videoParamsHeight = height;
 
-        // RTSP Hub: respeita o tamanho fixo pedido por [setSize].
         if (this.width != null && this.height != null) return;
 
         await _channel.invokeMethod(

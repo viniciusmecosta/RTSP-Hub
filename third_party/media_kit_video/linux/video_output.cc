@@ -51,9 +51,6 @@ static void video_output_dispose(GObject* object) {
     fl_texture_registrar_unregister_texture(self->texture_registrar,
                                             FL_TEXTURE(self->texture_gl));
 
-    // RTSP Hub: a liberação roda na thread principal, onde o GTK deixa um
-    // contexto GLX ativo. Solta o GLX para ativar o contexto EGL do vídeo e
-    // liberar mpv e texturas no contexto certo; depois restaura tudo.
     Display* glx_display = NULL;
     GLXDrawable glx_draw = 0, glx_read = 0;
     GLXContext glx_context = NULL;
@@ -82,7 +79,6 @@ static void video_output_dispose(GObject* object) {
       mpv_render_context_free(self->render_context);
       self->render_context = NULL;
     }
-    // Libera FBO e textura do mpv com o contexto do vídeo ainda ativo.
     g_object_unref(self->texture_gl);
     self->texture_gl = NULL;
 
@@ -139,7 +135,6 @@ static void video_output_init(VideoOutput* self) {
   g_mutex_init(&self->mutex);
 }
 
-// RTSP Hub: EGLDisplay do mesmo display nativo usado pelo Flutter (X11/Wayland).
 static EGLDisplay media_kit_platform_egl_display() {
   GdkDisplay* gdk_display = gdk_display_get_default();
   EGLDisplay display = EGL_NO_DISPLAY;
@@ -181,8 +176,6 @@ VideoOutput* video_output_new(FlTextureRegistrar* texture_registrar,
   // Causes frame drops with `pulse` audio output. (SlotSun/dart_simple_live#42)
   // mpv_set_option_string(self->handle, "video-timing-offset", "0");
   gboolean hardware_acceleration_supported = FALSE;
-  // RTSP Hub: no X11 o GTK deixa um contexto GLX ativo nesta thread e o libglvnd
-  // recusa ativar um contexto EGL junto (EGL_BAD_ACCESS). Solta e restaura.
   Display* glx_display = NULL;
   GLXDrawable glx_draw = 0, glx_read = 0;
   GLXContext glx_context = NULL;
@@ -205,10 +198,6 @@ VideoOutput* video_output_new(FlTextureRegistrar* texture_registrar,
     EGLSurface flutter_draw_surface = eglGetCurrentSurface(EGL_DRAW);
     EGLSurface flutter_read_surface = eglGetCurrentSurface(EGL_READ);
 
-    // RTSP Hub: desde o Flutter 3.32 o motor Linux renderiza em outra thread e
-    // nenhum contexto EGL fica ativo aqui. Sem este ajuste o vídeo cai em S/W
-    // rendering (CPU). O mesmo display nativo devolve o mesmo EGLDisplay que o
-    // Flutter usa, o que permite compartilhar a textura por EGLImage.
     if (flutter_display == EGL_NO_DISPLAY) {
       flutter_display = media_kit_platform_egl_display();
     }

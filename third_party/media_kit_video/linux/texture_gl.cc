@@ -60,7 +60,6 @@ static void texture_gl_init(TextureGL* self) {
   self->video_output = NULL;
 }
 
-// RTSP Hub: texturas do Flutter a excluir no contexto do Flutter.
 static GMutex pending_flutter_textures_mutex;
 static GArray* pending_flutter_textures = NULL;
 
@@ -84,9 +83,6 @@ static void texture_gl_dispose(GObject* object) {
   EGLSurface current_draw = eglGetCurrentSurface(EGL_DRAW);
   EGLSurface current_read = eglGetCurrentSurface(EGL_READ);
   
-  // Clean up Flutter's texture (in Flutter's context). RTSP Hub: fora do
-  // contexto do Flutter (thread principal) a exclusão é adiada para o próximo
-  // populate, que roda com o contexto do Flutter ativo.
   if (self->name != 0) {
     EGLContext mpv_context = video_output != NULL
                                  ? video_output_get_egl_context(video_output)
