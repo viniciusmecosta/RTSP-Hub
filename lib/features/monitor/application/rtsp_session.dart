@@ -1,7 +1,7 @@
 import 'dart:async';
 import 'dart:io' show Platform;
 import 'dart:math';
-import 'dart:ui' show Rect;
+import 'dart:ui' show Rect, Size;
 
 import 'package:flutter/foundation.dart';
 import 'package:media_kit/media_kit.dart';
@@ -13,6 +13,7 @@ import '../domain/reconnect_policy.dart';
 import '../domain/rtsp_failure_message.dart';
 import '../domain/rtsp_latency_guard.dart';
 import '../domain/rtsp_live_tuning.dart';
+import '../domain/rtsp_render_size.dart';
 import '../domain/rtsp_stream_uri.dart';
 import '../domain/rtsp_playback_health.dart';
 import 'rtsp_connection_coordinator.dart';
@@ -103,6 +104,8 @@ class RtspSession extends ChangeNotifier {
   int? _droppedFrames;
   String? _lastDecodeError;
   final _latencyGuard = RtspLatencyGuard();
+  Size? _renderBox;
+  RtspRenderSize? _renderSize;
 
   static bool hasRenderableFrame({
     required Rect? videoRect,
@@ -355,6 +358,8 @@ class RtspSession extends ChangeNotifier {
       if (generation == _generation && !_disposed) {
         await _decodeBudget?.setBackground(_background);
         if (generation != _generation || _disposed) return;
+        _renderSize = null;
+        _applyRenderSize();
         _firstFrameLatencyMs = started.elapsedMilliseconds;
         _failures = 0;
         _health.begin(_healthClock.elapsed);
@@ -475,6 +480,46 @@ class RtspSession extends ChangeNotifier {
     } finally {
       _checkingHealth = false;
     }
+  }
+
+  static final bool _sizedTextures = !kIsWeb && Platform.isLinux;
+
+  /// Informa o tamanho da célula em pixels físicos. No Linux a textura do
+  /// vídeo é reduzida para esse tamanho (menos trabalho de GPU por câmera).
+  void updateRenderBox(Size physicalSize) {
+    if (!_sizedTextures || _disposed) return;
+    _renderBox = physicalSize;
+    _applyRenderSize();
+  }
+
+  void _applyRenderSize() {
+    final box = _renderBox;
+    final player = _player;
+    final controller = _videoController;
+    if (box == null ||
+        player == null ||
+        controller == null ||
+        !firstFrameRendered.value) {
+      return;
+    }
+    final videoWidth = player.state.width;
+    final videoHeight = player.state.height;
+    if (videoWidth == null || videoHeight == null) return;
+    final target = RtspRenderSize.fit(
+      videoWidth: videoWidth,
+      videoHeight: videoHeight,
+      boxWidth: box.width,
+      boxHeight: box.height,
+    );
+    final current = _renderSize;
+    if (target == current) return;
+    if (target != null && target.closeTo(current)) return;
+    _renderSize = target;
+    unawaited(
+      controller
+          .setSize(width: target?.width, height: target?.height)
+          .catchError((Object _) {}),
+    );
   }
 
   Future<void> _checkLatency(Player player, int generation) async {
