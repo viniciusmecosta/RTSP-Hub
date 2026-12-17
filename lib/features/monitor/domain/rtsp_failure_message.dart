@@ -27,9 +27,6 @@ class RtspFailureMessage {
         !text.contains('unsupported codec');
   }
 
-  /// Erro do decodificador (ex.: "invalid data" ao entrar no meio do GOP).
-  /// Antes do primeiro quadro costuma ser passageiro e não deve derrubar a
-  /// câmera; só vira falha se o primeiro quadro não chegar a tempo.
   static bool isDecodeError(Object failure) {
     final text = failure.toString().toLowerCase();
     return !isAuthenticationFailure(failure) &&

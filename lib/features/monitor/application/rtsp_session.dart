@@ -55,6 +55,10 @@ class RtspSession extends ChangeNotifier {
   static final bool _desktop =
       !kIsWeb && (Platform.isLinux || Platform.isWindows || Platform.isMacOS);
 
+  static bool televisionDevice = false;
+
+  static bool get liveTuningEnabled => _desktop || televisionDevice;
+
   static final String? _hwdecOverride = _desktop
       ? RtspLiveTuning.hwdecOverride(Platform.environment)
       : null;
@@ -274,7 +278,7 @@ class RtspSession extends ChangeNotifier {
       final backend = player.platform;
       if (backend is NativePlayer) {
         final tuning = {
-          if (_desktop)
+          if (liveTuningEnabled)
             ...RtspLiveTuning.properties(protocolWhitelist: _protocolWhitelist)
           else
             'cache-on-disk': 'no',
@@ -327,7 +331,7 @@ class RtspSession extends ChangeNotifier {
       _latencyGuard.reset();
       _progressTimer = Timer.periodic(const Duration(seconds: 5), (_) {
         unawaited(_checkPlaybackHealth(player, generation));
-        if (_desktop) unawaited(_checkLatency(player, generation));
+        if (liveTuningEnabled) unawaited(_checkLatency(player, generation));
       });
       _playingSubscription = player.stream.playing.listen((playing) {
         if (generation != _generation || _disposed) return;
@@ -484,8 +488,6 @@ class RtspSession extends ChangeNotifier {
 
   static final bool _sizedTextures = !kIsWeb && Platform.isLinux;
 
-  /// Informa o tamanho da célula em pixels físicos. No Linux a textura do
-  /// vídeo é reduzida para esse tamanho (menos trabalho de GPU por câmera).
   void updateRenderBox(Size physicalSize) {
     if (!_sizedTextures || _disposed) return;
     _renderBox = physicalSize;

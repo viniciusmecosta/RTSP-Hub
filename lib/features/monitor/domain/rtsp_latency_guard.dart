@@ -1,9 +1,3 @@
-/// Mantém o vídeo perto do ao vivo.
-///
-/// Quando a decodificação não acompanha a câmera (CPU fraca), os pacotes se
-/// acumulam e o atraso cresce sem limite. Depois de [strikesToResync] leituras
-/// seguidas acima de [maxBufferedSeconds], a sessão deve reconectar para voltar
-/// ao ao vivo.
 class RtspLatencyGuard {
   RtspLatencyGuard({this.maxBufferedSeconds = 2.0, this.strikesToResync = 2});
 

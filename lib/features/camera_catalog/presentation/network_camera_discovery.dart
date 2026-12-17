@@ -455,7 +455,6 @@ class _NetworkCameraDiscoveryState extends State<NetworkCameraDiscovery>
       defaultPort: port,
       bufferMs: 120,
       useMainStream: true,
-      // Câmeras como Hikvision levam até ~2,5 s para o primeiro quadro.
       firstFrameTimeout: const Duration(seconds: 5),
       retryEnabled: false,
     );
@@ -843,8 +842,6 @@ class _NetworkCameraDiscoveryState extends State<NetworkCameraDiscovery>
                     Align(
                       alignment: Alignment.centerRight,
                       child: FilledButton.icon(
-                        // Cadastrar não espera o fim da busca: os canais já
-                        // confirmados podem ser salvos enquanto ela continua.
                         onPressed: _saving ? null : _saveSelected,
                         icon: const Icon(Icons.add_to_photos_outlined),
                         label: Text(
