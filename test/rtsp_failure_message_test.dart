@@ -45,4 +45,15 @@ void main() {
       isFalse,
     );
   });
+
+  test('decoder noise is not treated as a fatal failure', () {
+    expect(
+      RtspFailureMessage.isDecodeError(
+        'Invalid data found when processing input',
+      ),
+      isTrue,
+    );
+    expect(RtspFailureMessage.isDecodeError('401 Unauthorized'), isFalse);
+    expect(RtspFailureMessage.isDecodeError('Connection refused'), isFalse);
+  });
 }

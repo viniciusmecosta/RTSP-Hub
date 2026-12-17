@@ -46,4 +46,28 @@ void main() {
       isTrue,
     );
   });
+
+  test('light preset keeps the sub stream when a desktop camera is focused', () {
+    expect(
+      StreamSelectionPolicy.upgradesFocusedStream(
+        resourceMode: 'light',
+        desktop: true,
+      ),
+      isFalse,
+    );
+    expect(
+      StreamSelectionPolicy.upgradesFocusedStream(
+        resourceMode: 'balanced',
+        desktop: true,
+      ),
+      isTrue,
+    );
+    expect(
+      StreamSelectionPolicy.upgradesFocusedStream(
+        resourceMode: 'light',
+        desktop: false,
+      ),
+      isTrue,
+    );
+  });
 }

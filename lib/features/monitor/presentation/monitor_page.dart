@@ -237,6 +237,10 @@ class _MonitorPageState extends State<MonitorPage> with WidgetsBindingObserver {
         focused: store.config.simpleMode && _focusedCameraId == id,
         manualChoice: store.config.simpleMode ? null : _mainStreams,
         hasSubStream: effectiveCamera.activeChannel?.sub != null,
+        upgradeFocusedStream: StreamSelectionPolicy.upgradesFocusedStream(
+          resourceMode: store.config.resourceMode,
+          desktop: _desktop,
+        ),
       );
       if (existing != null &&
           _sameCamera(existing.camera, effectiveCamera) &&
@@ -1296,3 +1300,11 @@ class _MonitorPageState extends State<MonitorPage> with WidgetsBindingObserver {
     );
   }
 }
+
+bool get _desktop =>
+    !kIsWeb &&
+    {
+      TargetPlatform.windows,
+      TargetPlatform.linux,
+      TargetPlatform.macOS,
+    }.contains(defaultTargetPlatform);

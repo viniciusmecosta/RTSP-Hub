@@ -43,6 +43,7 @@ class _NetworkCameraDiscoveryState extends State<NetworkCameraDiscovery>
   bool _expanded = false;
   bool _portEdited = false;
   bool _busy = false;
+  bool _saving = false;
   bool _cancel = false;
   bool _scanRecorderChannels = false;
   bool _defaultsLoaded = false;
@@ -454,7 +455,8 @@ class _NetworkCameraDiscoveryState extends State<NetworkCameraDiscovery>
       defaultPort: port,
       bufferMs: 120,
       useMainStream: true,
-      firstFrameTimeout: const Duration(milliseconds: 1350),
+      // Câmeras como Hikvision levam até ~2,5 s para o primeiro quadro.
+      firstFrameTimeout: const Duration(seconds: 5),
       retryEnabled: false,
     );
     _probe = session;
@@ -507,7 +509,7 @@ class _NetworkCameraDiscoveryState extends State<NetworkCameraDiscovery>
       _message('Selecione ao menos um canal para cadastrar.');
       return;
     }
-    setState(() => _busy = true);
+    setState(() => _saving = true);
     final saved = await store.addDiscoveredCameras([
       for (final channel in chosen)
         CameraDevice(
@@ -554,8 +556,13 @@ class _NetworkCameraDiscoveryState extends State<NetworkCameraDiscovery>
         ),
     ]);
     if (!mounted) return;
-    setState(() => _busy = false);
-    _message('$saved de ${chosen.length} canais adicionados às câmeras.');
+    setState(() => _saving = false);
+    final skipped = chosen.length - saved;
+    _message(
+      skipped == 0
+          ? '$saved de ${chosen.length} canais adicionados às câmeras.'
+          : '$saved de ${chosen.length} canais adicionados. $skipped já estavam cadastrados ou têm dados inválidos.',
+    );
   }
 
   StreamChoice _choiceFor(DetectedChannel channel) {
@@ -836,7 +843,9 @@ class _NetworkCameraDiscoveryState extends State<NetworkCameraDiscovery>
                     Align(
                       alignment: Alignment.centerRight,
                       child: FilledButton.icon(
-                        onPressed: _busy ? null : _saveSelected,
+                        // Cadastrar não espera o fim da busca: os canais já
+                        // confirmados podem ser salvos enquanto ela continua.
+                        onPressed: _saving ? null : _saveSelected,
                         icon: const Icon(Icons.add_to_photos_outlined),
                         label: Text(
                           'Cadastrar ${_selected.length} selecionados',

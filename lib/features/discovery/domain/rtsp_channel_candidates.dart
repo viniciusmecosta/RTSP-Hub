@@ -38,6 +38,7 @@ class RtspChannelCandidates {
       if (preferredPath != null && preferredPath.isNotEmpty) preferredPath,
       '/Streaming/Channels/${channel}02',
       '/cam/realmonitor?channel=$channel&subtype=1',
+      if (channel == 1) ...['/1/2', '/media/video2'],
     }.toList(growable: false);
   }
 }

@@ -29,6 +29,13 @@ void main() {
       expect(candidates.toSet(), hasLength(candidates.length));
     });
 
+    test('tries single-camera secondary paths on channel one', () {
+      expect(
+        RtspChannelCandidates.subForChannel(1),
+        containsAll(['/1/2', '/media/video2']),
+      );
+    });
+
     test('rejects channel values outside the supported range', () {
       expect(RtspChannelCandidates.mainForChannel(0), isEmpty);
       expect(RtspChannelCandidates.subForChannel(256), isEmpty);

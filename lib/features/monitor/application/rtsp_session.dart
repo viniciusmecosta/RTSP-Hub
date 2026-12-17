@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io' show Platform;
 import 'dart:math';
 import 'dart:ui' show Rect;
 
@@ -10,6 +11,8 @@ import '../../camera_catalog/domain/camera_device.dart';
 import '../domain/rtsp_buffer_policy.dart';
 import '../domain/reconnect_policy.dart';
 import '../domain/rtsp_failure_message.dart';
+import '../domain/rtsp_latency_guard.dart';
+import '../domain/rtsp_live_tuning.dart';
 import '../domain/rtsp_stream_uri.dart';
 import '../domain/rtsp_playback_health.dart';
 import 'rtsp_connection_coordinator.dart';
@@ -36,6 +39,27 @@ class RtspSession extends ChangeNotifier {
     this.connectionCoordinator,
     this.connectionPriority = 0,
   });
+
+  static const _protocolWhitelist = [
+    'rtsp',
+    'tcp',
+    'udp',
+    'rtp',
+    'tls',
+    'crypto',
+    'data',
+    'file',
+  ];
+
+  static final bool _desktop =
+      !kIsWeb && (Platform.isLinux || Platform.isWindows || Platform.isMacOS);
+
+  static final String? _hwdecOverride = _desktop
+      ? RtspLiveTuning.hwdecOverride(Platform.environment)
+      : null;
+
+  static final bool _softwareVideo =
+      _desktop && RtspLiveTuning.softwareVideo(Platform.environment);
 
   final CameraDevice camera;
   final String? password;
@@ -77,6 +101,8 @@ class RtspSession extends ChangeNotifier {
   bool authenticationFailed = false;
   String? _hardwareDecoder;
   int? _droppedFrames;
+  String? _lastDecodeError;
+  final _latencyGuard = RtspLatencyGuard();
 
   static bool hasRenderableFrame({
     required Rect? videoRect,
@@ -206,6 +232,7 @@ class RtspSession extends ChangeNotifier {
     _unavailableHealthProperties.clear();
     _hardwareDecoder = null;
     _droppedFrames = null;
+    _lastDecodeError = null;
     final generation = ++_generation;
     final started = Stopwatch();
     RtspConnectionLease? lease;
@@ -237,25 +264,24 @@ class RtspSession extends ChangeNotifier {
           ),
           muted: true,
           logLevel: MPVLogLevel.error,
-          protocolWhitelist: const [
-            'rtsp',
-            'tcp',
-            'udp',
-            'rtp',
-            'tls',
-            'crypto',
-            'data',
-            'file',
-          ],
+          protocolWhitelist: _protocolWhitelist,
         ),
       );
       _player = player;
       final backend = player.platform;
       if (backend is NativePlayer) {
-        await backend
-            .setProperty('cache-on-disk', 'no')
-            .timeout(firstFrameTimeout);
-        await backend.setProperty('aid', 'no').timeout(firstFrameTimeout);
+        final tuning = {
+          if (_desktop)
+            ...RtspLiveTuning.properties(protocolWhitelist: _protocolWhitelist)
+          else
+            'cache-on-disk': 'no',
+          'aid': 'no',
+        };
+        for (final entry in tuning.entries) {
+          await backend
+              .setProperty(entry.key, entry.value)
+              .timeout(firstFrameTimeout);
+        }
         _decodeBudget = RtspDecodeBudget(
           applySkipFrame: (value) => backend.setProperty(
             'vd-lavc-skipframe',
@@ -270,14 +296,19 @@ class RtspSession extends ChangeNotifier {
       }
       _videoController = VideoController(
         player,
-        configuration: const VideoControllerConfiguration(
-          enableHardwareAcceleration: true,
+        configuration: VideoControllerConfiguration(
+          enableHardwareAcceleration: !_softwareVideo,
+          hwdec: _hwdecOverride,
         ),
       );
       notifyListeners();
       _errorSubscription = player.stream.error.listen((message) {
         if (generation != _generation || _disposed) return;
         if (firstFrameRendered.value && player.state.playing) return;
+        if (RtspFailureMessage.isDecodeError(message)) {
+          _lastDecodeError = message;
+          return;
+        }
         authenticationFailed = RtspFailureMessage.isAuthenticationFailure(
           message,
         );
@@ -290,8 +321,10 @@ class RtspSession extends ChangeNotifier {
         if (generation != _generation || _disposed) return;
         _health.positionChanged(position, _healthClock.elapsed);
       });
+      _latencyGuard.reset();
       _progressTimer = Timer.periodic(const Duration(seconds: 5), (_) {
         unawaited(_checkPlaybackHealth(player, generation));
+        if (_desktop) unawaited(_checkLatency(player, generation));
       });
       _playingSubscription = player.stream.playing.listen((playing) {
         if (generation != _generation || _disposed) return;
@@ -332,12 +365,16 @@ class RtspSession extends ChangeNotifier {
       }
     } on Object catch (exception) {
       if (generation == _generation && !_disposed) {
+        final decodeError = _lastDecodeError;
+        final failure = exception is TimeoutException && decodeError != null
+            ? decodeError
+            : exception;
         authenticationFailed = RtspFailureMessage.isAuthenticationFailure(
-          exception,
+          failure,
         );
         _markFailure(
-          RtspFailureMessage.describe(exception),
-          retry: RtspFailureMessage.canRetry(exception),
+          RtspFailureMessage.describe(failure),
+          retry: RtspFailureMessage.canRetry(failure),
         );
       }
     } finally {
@@ -437,6 +474,32 @@ class RtspSession extends ChangeNotifier {
       }
     } finally {
       _checkingHealth = false;
+    }
+  }
+
+  Future<void> _checkLatency(Player player, int generation) async {
+    final backend = player.platform;
+    if (_disposed ||
+        generation != _generation ||
+        !firstFrameRendered.value ||
+        backend is! NativePlayer) {
+      return;
+    }
+    double? buffered;
+    try {
+      buffered = double.tryParse(
+        await backend
+            .getProperty('demuxer-cache-duration')
+            .timeout(const Duration(milliseconds: 750)),
+      );
+    } on Object {
+      return;
+    }
+    if (_disposed || generation != _generation || !identical(_player, player)) {
+      return;
+    }
+    if (_latencyGuard.shouldResync(buffered)) {
+      _markFailure('Atualizando a imagem para o ao vivo.');
     }
   }
 
