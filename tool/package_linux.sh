@@ -67,7 +67,10 @@ done
 cat > "$stage/RTSPHub" <<'LAUNCHER'
 #!/usr/bin/env sh
 APP_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
-export LD_LIBRARY_PATH="$APP_DIR/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+# Bibliotecas do sistema primeiro: misturar GTK/libmpv do pacote com as do
+# sistema quebra o mpv. As do pacote cobrem só o que o sistema não tiver.
+export LD_LIBRARY_PATH="/usr/lib/x86_64-linux-gnu:$APP_DIR/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+unset GDK_PIXBUF_MODULE_FILE GDK_PIXBUF_MODULEDIR
 exec "$APP_DIR/rtsp_hub" "$@"
 LAUNCHER
 chmod +x "$stage/RTSPHub"

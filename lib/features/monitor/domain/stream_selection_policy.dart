@@ -14,4 +14,11 @@ class StreamSelectionPolicy {
     if (defaultStreamMode == 'sub') return false;
     return resourceMode == 'quality';
   }
+
+  /// No computador, o perfil Leve mantém o subfluxo mesmo com a câmera
+  /// ampliada: o fluxo principal costuma ser pesado demais para mini PCs.
+  static bool upgradesFocusedStream({
+    required String resourceMode,
+    required bool desktop,
+  }) => !desktop || resourceMode != 'light';
 }
