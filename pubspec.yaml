@@ -1,7 +1,7 @@
 name: rtsp_hub
 description: Aplicativo multiplataforma para visualização de câmeras RTSP.
 publish_to: none
-version: 0.1.5
+version: 0.1.6
 
 environment:
   sdk: ^3.14.0

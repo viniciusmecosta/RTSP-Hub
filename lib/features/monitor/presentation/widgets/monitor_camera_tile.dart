@@ -140,7 +140,20 @@ class MonitorCameraTile extends StatelessWidget {
                 fit: StackFit.expand,
                 children: [
                   if (session?.videoController != null)
-                    _buildVideoSurface(session!.videoController!)
+                    LayoutBuilder(
+                      builder: (context, constraints) {
+                        final ratio = MediaQuery.devicePixelRatioOf(context);
+                        final cell = Size(
+                          constraints.maxWidth * ratio,
+                          constraints.maxHeight * ratio,
+                        );
+                        final current = session!;
+                        WidgetsBinding.instance.addPostFrameCallback(
+                          (_) => current.updateRenderBox(cell),
+                        );
+                        return _buildVideoSurface(current.videoController!);
+                      },
+                    )
                   else if (camera == null)
                     const Center(
                       child: Icon(
