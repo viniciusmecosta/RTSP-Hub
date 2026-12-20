@@ -588,31 +588,27 @@ class _MonitorPageState extends State<MonitorPage> with WidgetsBindingObserver {
     int generation,
   ) async {
     final store = AppScope.of(context);
+    final owner = session.generation;
+    final ownsPlayer = session.player != null;
     bool stale() {
-      if (_thumbnailCurrent(id, session, generation)) return false;
+      if (session.generation == owner &&
+          _thumbnailCurrent(id, session, generation)) {
+        return false;
+      }
       if (mounted && identical(_controller.sessionFor(id), session)) {
         _readyThumbnails[id] = session;
       }
       return true;
     }
 
-    final owner = session.generation;
-    final moved = Completer<void>();
-    void watch() {
-      if (!moved.isCompleted && session.generation != owner) moved.complete();
-    }
-
-    session.addListener(watch);
     try {
       final shot = session.screenshot();
       final Uint8List? bytes;
       try {
         bytes = await shot.timeout(const Duration(seconds: 3));
       } on TimeoutException {
-        await Future.any([
-          shot.then<void>((_) {}, onError: (_) {}),
-          moved.future,
-        ]);
+        final ended = shot.then<void>((_) {}, onError: (_) {});
+        await (ownsPlayer ? ended : Future.any([ended, session.whenDisposed]));
         return;
       }
       if (stale() || bytes == null) return;
@@ -626,8 +622,6 @@ class _MonitorPageState extends State<MonitorPage> with WidgetsBindingObserver {
       }
     } on Object {
       return;
-    } finally {
-      session.removeListener(watch);
     }
   }
 

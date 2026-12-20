@@ -112,6 +112,9 @@ class RtspSession extends ChangeNotifier {
 
   late final MonitorEngine _engine;
   Future<void>? _disposing;
+  final _ended = Completer<void>();
+
+  Future<void> get whenDisposed => _ended.future;
 
   static bool hasRenderableFrame({
     required Rect? videoRect,
@@ -167,6 +170,7 @@ class RtspSession extends ChangeNotifier {
 
   Future<void> _disposeSession() async {
     await _engine.disposeSession();
+    _ended.complete();
     status.dispose();
     error.dispose();
     firstFrameRendered.dispose();

@@ -1112,6 +1112,82 @@ void main() {
         expect(stuckOpenCount, 1);
       },
     );
+
+    testWidgets(
+      'legacy failure with a stuck capture and close keeps a single capture',
+      (tester) async {
+        tester.view.devicePixelRatio = 1;
+        tester.view.physicalSize = const Size(1280, 800);
+        addTearDown(tester.view.reset);
+        final held = Completer<Uint8List?>();
+        final gate = Completer<void>();
+        final fleet = {
+          for (var i = 0; i < 4; i++)
+            'cam-$i': _CameraBehavior('cam-$i')
+              ..thumbnailCapturedAt = null
+              ..heldShot = held,
+        };
+        final store = await makeStore(fleet);
+        addTearDown(store.dispose);
+        final log = _FleetLog();
+        await tester.pumpWidget(
+          AppScope(
+            store: store,
+            child: MaterialApp(
+              home: MonitorPage(
+                onExit: () {},
+                onConfigure: () {},
+                now: tester.binding.clock.now,
+                engineFlags: const EngineFlags(
+                  engine: EngineMode.legacy,
+                  adaptive: false,
+                  deferThumbnails: true,
+                ),
+                fallbackLatch: EngineFallbackLatch(),
+                engineClock: () =>
+                    tester.binding.clock.now().millisecondsSinceEpoch,
+                playerFactory: _UriAwarePlayerFactory(fleet, log),
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+        for (var i = 0; i < 25; i++) {
+          await tester.pump(const Duration(milliseconds: 100));
+        }
+        expect(log.shots, hasLength(1));
+        final first = log.shots.single;
+        final player = log.deferredPlayers.singleWhere(
+          (p) => p.behavior.id == first,
+        );
+        fleet[first]!
+          ..holdOpen = true
+          ..closeGate = gate
+          ..completed = true;
+
+        for (var i = 0; i < 120; i++) {
+          await tester.pump(const Duration(milliseconds: 100));
+        }
+
+        final shotsWhileAlive = List<String>.from(log.shots);
+        final firstDisposed = player.isDisposed;
+        final shotCompleted = held.isCompleted;
+
+        await tester.pumpWidget(const SizedBox());
+        await tester.pump();
+        gate.complete();
+        held.complete(null);
+        await tester.pump(const Duration(seconds: 20));
+
+        expect(firstDisposed, isFalse);
+        expect(shotCompleted, isFalse);
+        expect(
+          shotsWhileAlive,
+          [first],
+          reason: 'must not start a second screenshot while first player is still alive with capture in flight',
+        );
+      },
+    );
   });
 
   group('open cap', () {
