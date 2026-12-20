@@ -1,0 +1,76 @@
+import 'dart:io' show Platform;
+
+import 'package:flutter/foundation.dart';
+
+enum TextureMode { legacy, cell }
+
+enum WindowsQueueMode { legacy, latest }
+
+enum EngineMode { legacy, shadow, rust }
+
+@immutable
+class EngineFlags {
+  const EngineFlags({
+    this.texture = TextureMode.cell,
+    this.windowsQueue = WindowsQueueMode.latest,
+    this.engine = EngineMode.legacy,
+    this.adaptive = false,
+  });
+
+  factory EngineFlags.parse({
+    String texture = '',
+    String windowsQueue = '',
+    String engine = '',
+    String adaptive = '',
+  }) {
+    const defaults = EngineFlags();
+    T pick<T extends Enum>(List<T> values, String raw, T fallback) =>
+        values.asNameMap()[raw.trim().toLowerCase()] ?? fallback;
+    return EngineFlags(
+      texture: pick(TextureMode.values, texture, defaults.texture),
+      windowsQueue: pick(
+        WindowsQueueMode.values,
+        windowsQueue,
+        defaults.windowsQueue,
+      ),
+      engine: pick(EngineMode.values, engine, defaults.engine),
+      adaptive: switch (adaptive.trim().toLowerCase()) {
+        'true' => true,
+        'false' => false,
+        _ => defaults.adaptive,
+      },
+    );
+  }
+
+  static final current = EngineFlags.parse(
+    texture: const String.fromEnvironment('RTSP_TEXTURE'),
+    windowsQueue: const String.fromEnvironment('RTSP_WIN_QUEUE'),
+    engine: const String.fromEnvironment('RTSP_ENGINE'),
+    adaptive: const String.fromEnvironment('RTSP_ADAPTIVE'),
+  );
+
+  final TextureMode texture;
+  final WindowsQueueMode windowsQueue;
+  final EngineMode engine;
+  final bool adaptive;
+
+  bool sizesTexturesOn(String operatingSystem) => switch (texture) {
+    TextureMode.legacy => operatingSystem == 'linux',
+    TextureMode.cell =>
+      operatingSystem == 'linux' || operatingSystem == 'windows',
+  };
+
+  bool get sizesTextures =>
+      !kIsWeb && sizesTexturesOn(Platform.operatingSystem);
+
+  @override
+  bool operator ==(Object other) =>
+      other is EngineFlags &&
+      other.texture == texture &&
+      other.windowsQueue == windowsQueue &&
+      other.engine == engine &&
+      other.adaptive == adaptive;
+
+  @override
+  int get hashCode => Object.hash(texture, windowsQueue, engine, adaptive);
+}
