@@ -12,6 +12,8 @@ import 'diagnostics/session_metrics.dart';
 import 'engine/legacy_player_factory.dart';
 import 'engine/monitor_engine.dart';
 import 'engine/playback_adapter.dart' as playback;
+import 'engine/shadow_engine.dart';
+import 'engine/shadow_monitor.dart';
 import 'rtsp_connection_coordinator.dart';
 
 export 'engine/monitor_engine.dart' show CameraPlaybackStatus;
@@ -28,23 +30,42 @@ class RtspSession extends ChangeNotifier {
     this.connectionCoordinator,
     this.connectionPriority = 0,
     LegacyPlayerFactory playerFactory = const LegacyPlayerFactory(),
+    ShadowMonitors? shadowMonitors,
   }) {
-    _engine = LegacyMonitorEngine(
-      createPlayback: () => playback.LegacyPlaybackAdapter(
-        factory: playerFactory,
-        resolveStream: () => _streamUri,
-        timeout: firstFrameTimeout,
-        bufferSize: RtspBufferPolicy.bytesFor(
-          targetMilliseconds: bufferMs,
-          mainStream: useMainStream,
+    final coordinator = connectionCoordinator;
+    _engine = createMonitorEngine(
+      shadows: shadowMonitors ?? ShadowMonitors.platform,
+      shadow: coordinator == null
+          ? null
+          : ShadowSessionSpec(
+              owner: coordinator,
+              key: camera.id,
+              mainStream: useMainStream,
+              bufferMs: bufferMs,
+              firstFrameTimeout: firstFrameTimeout,
+              retryEnabled: retryEnabled,
+              liveTuning: liveTuningEnabled,
+            ),
+      legacy: (tap, notify) => LegacyMonitorEngine(
+        createPlayback: () => tap(
+          playback.LegacyPlaybackAdapter(
+            factory: playerFactory,
+            resolveStream: () => _streamUri,
+            timeout: firstFrameTimeout,
+            bufferSize: RtspBufferPolicy.bytesFor(
+              targetMilliseconds: bufferMs,
+              mainStream: useMainStream,
+            ),
+          ),
         ),
+        notifyListeners: notify,
+        liveTuningEnabled: () => liveTuningEnabled,
+        firstFrameTimeout: firstFrameTimeout,
+        retryEnabled: retryEnabled,
+        connectionCoordinator: connectionCoordinator,
+        connectionPriority: connectionPriority,
       ),
       notifyListeners: notifyListeners,
-      liveTuningEnabled: () => liveTuningEnabled,
-      firstFrameTimeout: firstFrameTimeout,
-      retryEnabled: retryEnabled,
-      connectionCoordinator: connectionCoordinator,
-      connectionPriority: connectionPriority,
     );
   }
 
