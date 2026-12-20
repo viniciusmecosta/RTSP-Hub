@@ -1,3 +1,5 @@
+import java.io.ByteArrayOutputStream
+
 plugins {
     id("com.android.application")
     id("dev.flutter.flutter-gradle-plugin")
@@ -42,4 +44,63 @@ kotlin {
 
 flutter {
     source = "../.."
+}
+
+abstract class BuildRustJniLibs : DefaultTask() {
+    @get:Inject abstract val execOperations: ExecOperations
+    @get:Internal abstract val workspace: DirectoryProperty
+    @get:Internal abstract val ndk: DirectoryProperty
+    @get:Input abstract val minSdk: Property<Int>
+    @get:Input abstract val abis: ListProperty<String>
+    @get:OutputDirectory abstract val jniLibs: DirectoryProperty
+
+    @TaskAction
+    fun build() {
+        val version = ByteArrayOutputStream()
+        val required = "4.1.2"
+        val setup = "Instale o Cargo e execute cargo install cargo-ndk --version $required --locked"
+        try {
+            execOperations.exec {
+                workingDir(workspace.get().asFile)
+                commandLine("cargo", "ndk", "--version")
+                standardOutput = version
+            }
+        } catch (error: GradleException) {
+            throw GradleException(setup, error)
+        }
+        check(version.toString().trim() == "cargo-ndk $required") { setup }
+
+        val outputDir = jniLibs.get().asFile
+        outputDir.deleteRecursively()
+        val pageSize = "-C link-arg=-Wl,-z,max-page-size=16384"
+        execOperations.exec {
+            workingDir(workspace.get().asFile)
+            environment("ANDROID_NDK_HOME", ndk.get().asFile.absolutePath)
+            environment("CARGO_TARGET_ARMV7_LINUX_ANDROIDEABI_RUSTFLAGS", pageSize)
+            environment("CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS", pageSize)
+            environment("CARGO_TARGET_X86_64_LINUX_ANDROID_RUSTFLAGS", pageSize)
+            commandLine("cargo", "ndk", "--platform", minSdk.get().toString(), "-o", outputDir)
+            abis.get().forEach { args("-t", it) }
+            args("build", "--release", "--locked", "-p", "rtsp-ffi")
+        }
+    }
+}
+
+if (providers.gradleProperty("rtspFfi").orElse("true").get().toBooleanStrict()) {
+    val rust = rootProject.layout.projectDirectory.dir("../rust")
+    val projectNdk = androidComponents.sdkComponents.ndkDirectory
+    androidComponents.onVariants { variant ->
+        val output = rootProject.layout.buildDirectory.dir("rustJniLibs/${variant.name}")
+        val buildRust = tasks.register<BuildRustJniLibs>(variant.computeTaskName("build", "RustJniLibs")) {
+            workspace.set(rust)
+            inputs.files(rust.asFileTree.matching { exclude("target/**") })
+                .withPathSensitivity(PathSensitivity.RELATIVE)
+            ndk.set(projectNdk)
+            inputs.file(projectNdk.map { it.file("source.properties") })
+            minSdk.set(variant.minSdk.apiLevel)
+            abis.set(listOf("armeabi-v7a", "arm64-v8a", "x86_64"))
+            jniLibs.set(output)
+        }
+        variant.sources.jniLibs!!.addGeneratedSourceDirectory(buildRust, BuildRustJniLibs::jniLibs)
+    }
 }
