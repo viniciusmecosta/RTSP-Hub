@@ -15,6 +15,7 @@ class EngineFlags {
     this.windowsQueue = WindowsQueueMode.latest,
     this.engine = EngineMode.rust,
     this.adaptive = false,
+    this.openCap = true,
   });
 
   factory EngineFlags.parse({
@@ -22,10 +23,16 @@ class EngineFlags {
     String windowsQueue = '',
     String engine = '',
     String adaptive = '',
+    String openCap = '',
   }) {
     const defaults = EngineFlags();
     T pick<T extends Enum>(List<T> values, String raw, T fallback) =>
         values.asNameMap()[raw.trim().toLowerCase()] ?? fallback;
+    bool flag(String raw, bool fallback) => switch (raw.trim().toLowerCase()) {
+      'true' => true,
+      'false' => false,
+      _ => fallback,
+    };
     return EngineFlags(
       texture: pick(TextureMode.values, texture, defaults.texture),
       windowsQueue: pick(
@@ -34,11 +41,8 @@ class EngineFlags {
         defaults.windowsQueue,
       ),
       engine: pick(EngineMode.values, engine, defaults.engine),
-      adaptive: switch (adaptive.trim().toLowerCase()) {
-        'true' => true,
-        'false' => false,
-        _ => defaults.adaptive,
-      },
+      adaptive: flag(adaptive, defaults.adaptive),
+      openCap: flag(openCap, defaults.openCap),
     );
   }
 
@@ -47,12 +51,14 @@ class EngineFlags {
     windowsQueue: const String.fromEnvironment('RTSP_WIN_QUEUE'),
     engine: const String.fromEnvironment('RTSP_ENGINE'),
     adaptive: const String.fromEnvironment('RTSP_ADAPTIVE'),
+    openCap: const String.fromEnvironment('RTSP_OPEN_CAP'),
   );
 
   final TextureMode texture;
   final WindowsQueueMode windowsQueue;
   final EngineMode engine;
   final bool adaptive;
+  final bool openCap;
 
   bool sizesTexturesOn(String operatingSystem) => switch (texture) {
     TextureMode.legacy => operatingSystem == 'linux',
@@ -69,8 +75,10 @@ class EngineFlags {
       other.texture == texture &&
       other.windowsQueue == windowsQueue &&
       other.engine == engine &&
-      other.adaptive == adaptive;
+      other.adaptive == adaptive &&
+      other.openCap == openCap;
 
   @override
-  int get hashCode => Object.hash(texture, windowsQueue, engine, adaptive);
+  int get hashCode =>
+      Object.hash(texture, windowsQueue, engine, adaptive, openCap);
 }

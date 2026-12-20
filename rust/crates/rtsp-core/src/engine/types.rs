@@ -24,6 +24,7 @@ pub struct EngineConfig {
     pub retry_enabled: bool,
     pub live_tuning: bool,
     pub sized_textures: bool,
+    pub open_cap: bool,
     pub jitter_seed: u64,
 }
 
@@ -37,6 +38,7 @@ impl EngineConfig {
             retry_enabled: true,
             live_tuning: false,
             sized_textures: false,
+            open_cap: false,
             jitter_seed: 0,
         }
     }
@@ -195,6 +197,7 @@ pub struct EngineStats {
     pub coordinator_queued: usize,
     pub coordinator_active: usize,
     pub pending_opens: u32,
+    pub opens_in_flight: usize,
     pub stuck: usize,
     pub recovery: bool,
     pub opens: u64,

@@ -509,6 +509,7 @@ final class MonitorController {
       retryEnabled: retryEnabled,
       liveTuning: intent.liveTuning,
       sizedTextures: _sizedTextures,
+      openCap: _flags.openCap,
       jitterSeed: EngineId.of(_jitterSeed),
     );
     unawaited(
@@ -1754,10 +1755,12 @@ final class MonitorController {
   }
 
   void _configureLegacyCoordinator(MonitorLayoutIntent intent) {
+    final constrained = intent.television || intent.resourceMode == 'light';
     _connections.configure(
-      maxConcurrent: intent.television || intent.resourceMode == 'light'
-          ? 1
-          : 2,
+      maxConcurrent: constrained ? 1 : 2,
+      maxOpens: _flags.openCap && _effectiveMode != EngineMode.shadow
+          ? (constrained ? 2 : 3)
+          : null,
       spacing:
           _legacyConnectionSpacing ??
           Duration(

@@ -674,6 +674,76 @@ void main() {
     },
   );
 
+  group('open cap', () {
+    for (final (mode, openCap, expected) in [
+      (EngineMode.rust, true, 3),
+      (EngineMode.rust, false, 5),
+      (EngineMode.legacy, true, 3),
+      (EngineMode.legacy, false, 5),
+    ]) {
+      test(
+        '${mode.name} with openCap=$openCap opens $expected silent cameras',
+        () {
+          fakeAsync((async) {
+            final behaviors = {
+              for (var i = 1; i <= 5; i++)
+                'cam-$i': _CameraBehavior('cam-$i')..autoFrame = false,
+            };
+            final log = _FleetLog();
+            final controller = MonitorController(
+              flags: EngineFlags(engine: mode, openCap: openCap),
+              bridgeFactory: ({required clock, required latch}) =>
+                  SyncEngineBridge(clock: clock),
+              clock: () => async.elapsed.inMilliseconds,
+              fallbackLatch: EngineFallbackLatch(),
+              playerFactory: _UriAwarePlayerFactory(behaviors, log),
+              legacyConnectionSpacing: Duration.zero,
+            );
+            controller.syncLayout(_intent(behaviors));
+            async.elapse(const Duration(seconds: 3));
+            expect(log.openedUris.keys, hasLength(expected));
+
+            behaviors['cam-1']!.autoFrame = true;
+            async.elapse(const Duration(seconds: 7));
+            expect(log.openedUris.keys, hasLength(5));
+
+            controller.dispose();
+            async.elapse(const Duration(seconds: 20));
+          });
+        },
+      );
+    }
+
+    test('legacy cap holds the slot until the first frame or failure', () {
+      fakeAsync((async) {
+        final behaviors = {
+          for (var i = 1; i <= 4; i++)
+            'cam-$i': _CameraBehavior('cam-$i')..autoFrame = false,
+        };
+        final log = _FleetLog();
+        final controller = MonitorController(
+          flags: const EngineFlags(engine: EngineMode.legacy),
+          clock: () => async.elapsed.inMilliseconds,
+          fallbackLatch: EngineFallbackLatch(),
+          playerFactory: _UriAwarePlayerFactory(behaviors, log),
+          legacyConnectionSpacing: Duration.zero,
+        );
+        controller.syncLayout(_intent(behaviors, resourceMode: 'light'));
+        async.elapse(const Duration(seconds: 3));
+        expect(log.openedUris.keys, hasLength(2));
+        expect(controller.connectionCoordinator.openingConnections, 2);
+        expect(controller.connectionCoordinator.queuedOpens, 2);
+
+        async.elapse(const Duration(seconds: 6));
+        expect(log.openedUris.keys, hasLength(4));
+
+        controller.dispose();
+        async.elapse(const Duration(seconds: 20));
+        expect(controller.connectionCoordinator.openingConnections, 0);
+      });
+    });
+  });
+
   group('mode matrix and single Rust engine per monitor', () {
     test('legacy mode runs without creating any Rust bridge', () {
       fakeAsync((async) {

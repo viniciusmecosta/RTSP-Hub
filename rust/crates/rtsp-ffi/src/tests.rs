@@ -11,7 +11,8 @@ use super::*;
 use crate::json::{Json, MAX_SAFE_INTEGER, Reader, Wire};
 use crate::registry::MAX_ENGINES;
 use crate::wire::{
-    CAUSES, MAX_DIMENSION, MAX_EFFECTS, MAX_SESSIONS, SKIP_FRAMES, STATUSES, STREAMS, encode_output,
+    CAUSES, MAX_DIMENSION, MAX_EFFECTS, MAX_SESSIONS, SKIP_FRAMES, STATUSES, STREAMS,
+    decode_config, encode_output,
 };
 
 type Hook = Box<dyn FnOnce()>;
@@ -119,6 +120,7 @@ fn config_bytes(epoch: u64) -> Vec<u8> {
         "retry_enabled": true,
         "live_tuning": false,
         "sized_textures": false,
+        "open_cap": false,
         "jitter_seed": "0",
     }))
     .expect("config")
@@ -422,6 +424,16 @@ fn config_vectors_replay_through_the_abi() {
         assert_eq!(status, expected, "{}", vector["name"]);
         assert_eq!(id, 0);
     }
+}
+
+#[test]
+fn config_carries_the_open_cap_flag() {
+    let mut config: Value = serde_json::from_slice(&config_bytes(1)).expect("config");
+    let disabled = decode_config(&serde_json::to_vec(&config).expect("config")).expect("valid");
+    assert!(!disabled.open_cap);
+    config["open_cap"] = json!(true);
+    let enabled = decode_config(&serde_json::to_vec(&config).expect("config")).expect("valid");
+    assert!(enabled.open_cap);
 }
 
 #[test]

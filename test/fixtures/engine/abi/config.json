@@ -3,21 +3,23 @@
   "valid": [
     {
       "name": "defaults",
-      "document": {"version": 1, "epoch": "1", "first_frame_timeout_ms": 8000, "open_timeout_ms": 8000, "close_timeout_ms": 10000, "retry_enabled": true, "live_tuning": false, "sized_textures": false, "jitter_seed": "0"}
+      "document": {"version": 1, "epoch": "1", "first_frame_timeout_ms": 8000, "open_timeout_ms": 8000, "close_timeout_ms": 10000, "retry_enabled": true, "live_tuning": false, "sized_textures": false, "open_cap": false, "jitter_seed": "0"}
     },
     {
       "name": "tuned",
-      "document": {"version": 1, "epoch": "18446744073709551615", "first_frame_timeout_ms": 1, "open_timeout_ms": 9007199254740991, "close_timeout_ms": 1, "retry_enabled": false, "live_tuning": true, "sized_textures": true, "jitter_seed": "42"}
+      "document": {"version": 1, "epoch": "18446744073709551615", "first_frame_timeout_ms": 1, "open_timeout_ms": 9007199254740991, "close_timeout_ms": 1, "retry_enabled": false, "live_tuning": true, "sized_textures": true, "open_cap": true, "jitter_seed": "42"}
     }
   ],
   "invalid": [
-    {"name": "version_zero", "payload": "{\"version\":0,\"epoch\":\"1\",\"first_frame_timeout_ms\":8000,\"open_timeout_ms\":8000,\"close_timeout_ms\":10000,\"retry_enabled\":true,\"live_tuning\":false,\"sized_textures\":false,\"jitter_seed\":\"0\"}", "status": "version"},
-    {"name": "zero_first_frame_timeout", "payload": "{\"version\":1,\"epoch\":\"1\",\"first_frame_timeout_ms\":0,\"open_timeout_ms\":8000,\"close_timeout_ms\":10000,\"retry_enabled\":true,\"live_tuning\":false,\"sized_textures\":false,\"jitter_seed\":\"0\"}", "status": "limit"},
-    {"name": "zero_close_timeout", "payload": "{\"version\":1,\"epoch\":\"1\",\"first_frame_timeout_ms\":8000,\"open_timeout_ms\":8000,\"close_timeout_ms\":0,\"retry_enabled\":true,\"live_tuning\":false,\"sized_textures\":false,\"jitter_seed\":\"0\"}", "status": "limit"},
-    {"name": "missing_close_timeout", "payload": "{\"version\":1,\"epoch\":\"1\",\"first_frame_timeout_ms\":8000,\"open_timeout_ms\":8000,\"retry_enabled\":true,\"live_tuning\":false,\"sized_textures\":false,\"jitter_seed\":\"0\"}", "status": "format"},
-    {"name": "epoch_as_number", "payload": "{\"version\":1,\"epoch\":1,\"first_frame_timeout_ms\":8000,\"open_timeout_ms\":8000,\"close_timeout_ms\":10000,\"retry_enabled\":true,\"live_tuning\":false,\"sized_textures\":false,\"jitter_seed\":\"0\"}", "status": "format"},
-    {"name": "url_field", "payload": "{\"version\":1,\"epoch\":\"1\",\"first_frame_timeout_ms\":8000,\"open_timeout_ms\":8000,\"close_timeout_ms\":10000,\"retry_enabled\":true,\"live_tuning\":false,\"sized_textures\":false,\"jitter_seed\":\"0\",\"url\":\"free text\"}", "status": "format"},
-    {"name": "missing_jitter_seed", "payload": "{\"version\":1,\"epoch\":\"1\",\"first_frame_timeout_ms\":8000,\"open_timeout_ms\":8000,\"close_timeout_ms\":10000,\"retry_enabled\":true,\"live_tuning\":false,\"sized_textures\":false}", "status": "format"},
-    {"name": "duplicate_epoch", "payload": "{\"version\":1,\"epoch\":\"1\",\"epoch\":\"2\",\"first_frame_timeout_ms\":8000,\"open_timeout_ms\":8000,\"close_timeout_ms\":10000,\"retry_enabled\":true,\"live_tuning\":false,\"sized_textures\":false,\"jitter_seed\":\"0\"}", "status": "format"}
+    {"name": "version_zero", "payload": "{\"version\":0,\"epoch\":\"1\",\"first_frame_timeout_ms\":8000,\"open_timeout_ms\":8000,\"close_timeout_ms\":10000,\"retry_enabled\":true,\"live_tuning\":false,\"sized_textures\":false,\"open_cap\":false,\"jitter_seed\":\"0\"}", "status": "version"},
+    {"name": "zero_first_frame_timeout", "payload": "{\"version\":1,\"epoch\":\"1\",\"first_frame_timeout_ms\":0,\"open_timeout_ms\":8000,\"close_timeout_ms\":10000,\"retry_enabled\":true,\"live_tuning\":false,\"sized_textures\":false,\"open_cap\":false,\"jitter_seed\":\"0\"}", "status": "limit"},
+    {"name": "zero_close_timeout", "payload": "{\"version\":1,\"epoch\":\"1\",\"first_frame_timeout_ms\":8000,\"open_timeout_ms\":8000,\"close_timeout_ms\":0,\"retry_enabled\":true,\"live_tuning\":false,\"sized_textures\":false,\"open_cap\":false,\"jitter_seed\":\"0\"}", "status": "limit"},
+    {"name": "missing_close_timeout", "payload": "{\"version\":1,\"epoch\":\"1\",\"first_frame_timeout_ms\":8000,\"open_timeout_ms\":8000,\"retry_enabled\":true,\"live_tuning\":false,\"sized_textures\":false,\"open_cap\":false,\"jitter_seed\":\"0\"}", "status": "format"},
+    {"name": "epoch_as_number", "payload": "{\"version\":1,\"epoch\":1,\"first_frame_timeout_ms\":8000,\"open_timeout_ms\":8000,\"close_timeout_ms\":10000,\"retry_enabled\":true,\"live_tuning\":false,\"sized_textures\":false,\"open_cap\":false,\"jitter_seed\":\"0\"}", "status": "format"},
+    {"name": "url_field", "payload": "{\"version\":1,\"epoch\":\"1\",\"first_frame_timeout_ms\":8000,\"open_timeout_ms\":8000,\"close_timeout_ms\":10000,\"retry_enabled\":true,\"live_tuning\":false,\"sized_textures\":false,\"open_cap\":false,\"jitter_seed\":\"0\",\"url\":\"free text\"}", "status": "format"},
+    {"name": "missing_jitter_seed", "payload": "{\"version\":1,\"epoch\":\"1\",\"first_frame_timeout_ms\":8000,\"open_timeout_ms\":8000,\"close_timeout_ms\":10000,\"retry_enabled\":true,\"live_tuning\":false,\"sized_textures\":false,\"open_cap\":false}", "status": "format"},
+    {"name": "missing_open_cap", "payload": "{\"version\":1,\"epoch\":\"1\",\"first_frame_timeout_ms\":8000,\"open_timeout_ms\":8000,\"close_timeout_ms\":10000,\"retry_enabled\":true,\"live_tuning\":false,\"sized_textures\":false,\"jitter_seed\":\"0\"}", "status": "format"},
+    {"name": "open_cap_as_string", "payload": "{\"version\":1,\"epoch\":\"1\",\"first_frame_timeout_ms\":8000,\"open_timeout_ms\":8000,\"close_timeout_ms\":10000,\"retry_enabled\":true,\"live_tuning\":false,\"sized_textures\":false,\"open_cap\":\"true\",\"jitter_seed\":\"0\"}", "status": "format"},
+    {"name": "duplicate_epoch", "payload": "{\"version\":1,\"epoch\":\"1\",\"epoch\":\"2\",\"first_frame_timeout_ms\":8000,\"open_timeout_ms\":8000,\"close_timeout_ms\":10000,\"retry_enabled\":true,\"live_tuning\":false,\"sized_textures\":false,\"open_cap\":false,\"jitter_seed\":\"0\"}", "status": "format"}
   ]
 }

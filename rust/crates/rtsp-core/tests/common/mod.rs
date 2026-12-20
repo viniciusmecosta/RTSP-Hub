@@ -25,6 +25,7 @@ pub struct Harness {
     pub now: u64,
     pub log: Vec<(u64, Effect)>,
     pub last: Vec<Effect>,
+    pub peak_in_flight: usize,
 }
 
 impl Harness {
@@ -35,6 +36,7 @@ impl Harness {
             now: 0,
             log: Vec::new(),
             last: Vec::new(),
+            peak_in_flight: 0,
         }
     }
 
@@ -57,6 +59,7 @@ impl Harness {
         let output = self.engine.step(batch).expect("valid batch");
         self.sequence += 1;
         self.now = now;
+        self.peak_in_flight = self.peak_in_flight.max(self.engine.stats().opens_in_flight);
         self.log
             .extend(output.effects.iter().map(|effect| (now, *effect)));
         self.last.clone_from(&output.effects);

@@ -162,6 +162,7 @@ pub(crate) enum Phase {
         op: OpId,
         after: AfterClose,
         deadline: Option<Millis>,
+        holds_open: bool,
     },
     Stuck {
         retired: Attempt,
@@ -207,6 +208,21 @@ impl Session {
             Phase::Live(live) => Some(&live.attempt),
             _ => None,
         }
+    }
+
+    pub fn holds_open_slot(&self) -> bool {
+        matches!(
+            &self.phase,
+            Phase::Opening(_)
+                | Phase::Closing {
+                    holds_open: true,
+                    ..
+                }
+        )
+    }
+
+    pub fn is_retrying(&self) -> bool {
+        self.failures > 0
     }
 
     pub fn is_pending_open(&self) -> bool {

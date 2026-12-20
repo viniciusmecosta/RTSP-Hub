@@ -163,6 +163,7 @@ pub(crate) fn decode_config(bytes: &[u8]) -> Wire<EngineConfig> {
         retry_enabled: reader.flag("retry_enabled")?,
         live_tuning: reader.flag("live_tuning")?,
         sized_textures: reader.flag("sized_textures")?,
+        open_cap: reader.flag("open_cap")?,
         jitter_seed: reader.id("jitter_seed")?,
     };
     reader.finish()?;

@@ -154,6 +154,7 @@ final class EngineConfig {
     this.retryEnabled = true,
     this.liveTuning = false,
     this.sizedTextures = false,
+    this.openCap = false,
     this.jitterSeed = const EngineId._('0'),
   });
 
@@ -168,6 +169,7 @@ final class EngineConfig {
       retryEnabled: reader.flag('retry_enabled'),
       liveTuning: reader.flag('live_tuning'),
       sizedTextures: reader.flag('sized_textures'),
+      openCap: reader.flag('open_cap'),
       jitterSeed: reader.id('jitter_seed'),
     );
     reader.finish();
@@ -184,6 +186,7 @@ final class EngineConfig {
   final bool retryEnabled;
   final bool liveTuning;
   final bool sizedTextures;
+  final bool openCap;
   final EngineId jitterSeed;
 
   Map<String, Object?> toJson() => {
@@ -195,6 +198,7 @@ final class EngineConfig {
     'retry_enabled': retryEnabled,
     'live_tuning': liveTuning,
     'sized_textures': sizedTextures,
+    'open_cap': openCap,
     'jitter_seed': jitterSeed.decimal,
   };
 

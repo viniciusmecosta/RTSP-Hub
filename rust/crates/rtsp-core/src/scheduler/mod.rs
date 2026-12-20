@@ -32,6 +32,13 @@ impl PriorityKey {
     }
 }
 
+pub(crate) const fn open_cap(profile: AdmissionProfile) -> usize {
+    match profile {
+        AdmissionProfile::Television | AdmissionProfile::Light => 2,
+        AdmissionProfile::Standard => 3,
+    }
+}
+
 pub(crate) fn aging_limit(spacing: Millis, visible_sources: usize) -> Millis {
     let sources = u64::try_from(visible_sources).unwrap_or(u64::MAX);
     Millis::new(spacing.get().saturating_mul(sources)).max(MIN_AGING_LIMIT)
@@ -116,6 +123,10 @@ impl Admissions {
 
     pub fn active(&self) -> usize {
         self.coordinator.active_connections()
+    }
+
+    pub fn profile(&self) -> AdmissionProfile {
+        self.profile
     }
 
     pub fn spacing(&self) -> Millis {

@@ -5,6 +5,108 @@ import 'package:rtsp_hub/features/monitor/application/rtsp_session.dart';
 import 'package:rtsp_hub/features/monitor/application/rtsp_connection_coordinator.dart';
 
 void main() {
+  group('open gate', () {
+    test('grants every open immediately without a cap', () {
+      fakeAsync((clock) {
+        final coordinator = RtspConnectionCoordinator(spacing: Duration.zero);
+        final leases = <RtspConnectionLease?>[];
+        for (var i = 0; i < 5; i++) {
+          coordinator
+              .requestOpen(timeout: const Duration(seconds: 16))
+              .ready
+              .then(leases.add);
+        }
+        clock.flushMicrotasks();
+        expect(coordinator.capsOpens, isFalse);
+        expect(leases.whereType<RtspConnectionLease>(), hasLength(5));
+        coordinator.dispose();
+        expect(clock.pendingTimers, isEmpty);
+      });
+    });
+
+    test('caps opens, prefers priority and frees on release or timeout', () {
+      fakeAsync((clock) {
+        final coordinator = RtspConnectionCoordinator(spacing: Duration.zero)
+          ..configure(maxConcurrent: 1, spacing: Duration.zero, maxOpens: 2);
+        final granted = <String, RtspConnectionLease?>{};
+        void open(String name, {int priority = 0}) => coordinator
+            .requestOpen(
+              priority: priority,
+              timeout: const Duration(seconds: 16),
+            )
+            .ready
+            .then((lease) => granted[name] = lease);
+        open('a');
+        open('b');
+        open('c');
+        open('focus', priority: 10);
+        clock.flushMicrotasks();
+        expect(granted.keys, ['a', 'b']);
+        expect(coordinator.openingConnections, 2);
+        expect(coordinator.queuedOpens, 2);
+        granted['a']!.release();
+        clock.flushMicrotasks();
+        expect(granted.keys, ['a', 'b', 'focus']);
+        clock.elapse(const Duration(seconds: 16));
+        expect(granted.keys, ['a', 'b', 'focus', 'c']);
+        coordinator.dispose();
+        expect(coordinator.openingConnections, 0);
+        expect(clock.pendingTimers, isEmpty);
+      });
+    });
+
+    test('cancel and dispose resolve queued opens with null', () {
+      fakeAsync((clock) {
+        final coordinator = RtspConnectionCoordinator(spacing: Duration.zero)
+          ..configure(maxConcurrent: 1, spacing: Duration.zero, maxOpens: 1);
+        final results = <RtspConnectionLease?>[];
+        coordinator
+            .requestOpen(timeout: const Duration(seconds: 16))
+            .ready
+            .then(results.add);
+        final cancelled = coordinator.requestOpen(
+          timeout: const Duration(seconds: 16),
+        );
+        cancelled.ready.then(results.add);
+        coordinator
+            .requestOpen(timeout: const Duration(seconds: 16))
+            .ready
+            .then(results.add);
+        clock.flushMicrotasks();
+        cancelled.cancel();
+        clock.flushMicrotasks();
+        expect(results, hasLength(2));
+        expect(results.last, isNull);
+        expect(coordinator.queuedOpens, 1);
+        coordinator.dispose();
+        clock.flushMicrotasks();
+        expect(results, hasLength(3));
+        expect(results.last, isNull);
+        expect(clock.pendingTimers, isEmpty);
+      });
+    });
+
+    test('lifting the cap drains waiting opens', () {
+      fakeAsync((clock) {
+        final coordinator = RtspConnectionCoordinator(spacing: Duration.zero)
+          ..configure(maxConcurrent: 1, spacing: Duration.zero, maxOpens: 1);
+        var granted = 0;
+        for (var i = 0; i < 3; i++) {
+          coordinator
+              .requestOpen(timeout: const Duration(seconds: 16))
+              .ready
+              .then((_) => granted++);
+        }
+        clock.flushMicrotasks();
+        expect(granted, 1);
+        coordinator.configure(maxConcurrent: 1, spacing: Duration.zero);
+        clock.flushMicrotasks();
+        expect(granted, 3);
+        coordinator.dispose();
+      });
+    });
+  });
+
   test('disposing cancels deadlines for active preparations', () {
     fakeAsync((clock) {
       final coordinator = RtspConnectionCoordinator(spacing: Duration.zero);

@@ -18,7 +18,7 @@ use crate::policy::{
     PlaybackHealth, RenderSize, bytes_for, delay_for, upgrades_focused_stream, use_main_stream,
 };
 use crate::scheduler::{
-    Admissions, HEALTH_INTERVAL, JitterSource, PriorityKey, aging_limit, earliest,
+    Admissions, HEALTH_INTERVAL, JitterSource, PriorityKey, aging_limit, earliest, open_cap,
 };
 use crate::session::{
     AfterClose, Attempt, FailureCause, Intent, Live, OpId, Opening, Phase, Session, SourceId,
@@ -165,7 +165,7 @@ impl Engine {
     pub fn next_due(&self) -> Option<Millis> {
         self.sessions.values().map(Session::deadline).fold(
             self.admissions
-                .next_wakeup(self.admitting() && self.has_queued()),
+                .next_wakeup(self.admitting() && self.admissible().is_some()),
             earliest,
         )
     }
@@ -200,6 +200,7 @@ impl Engine {
             coordinator_queued: self.admissions.queued(),
             coordinator_active: self.admissions.active(),
             pending_opens: self.pending_opens(),
+            opens_in_flight: self.opens_in_flight(),
             stuck: self.stuck(),
             recovery: self.recovery,
             opens: self.opens,
@@ -515,13 +516,33 @@ impl Engine {
         self.active && !self.shutdown && !self.recovery
     }
 
-    fn has_queued(&self) -> bool {
+    fn opens_in_flight(&self) -> usize {
         self.sessions
             .values()
-            .any(|session| matches!(session.phase, Phase::Queued { .. }))
+            .filter(|session| session.holds_open_slot())
+            .count()
     }
 
-    fn best_queued(&self) -> Option<SessionId> {
+    fn admissible(&self) -> Option<SessionId> {
+        if !self.config.open_cap {
+            return self.best_queued(|_| true);
+        }
+        let cap = open_cap(self.admissions.profile());
+        let (in_flight, retrying) = self
+            .sessions
+            .values()
+            .filter(|session| session.holds_open_slot())
+            .fold((0, 0), |(all, retrying), session| {
+                (all + 1, retrying + usize::from(session.is_retrying()))
+            });
+        if in_flight >= cap {
+            return None;
+        }
+        let retry_room = retrying + 1 < cap;
+        self.best_queued(|session| retry_room || !session.is_retrying())
+    }
+
+    fn best_queued(&self, eligible: impl Fn(&Session) -> bool) -> Option<SessionId> {
         let now = self.now;
         let visible = self
             .sessions
@@ -531,6 +552,7 @@ impl Engine {
         let limit = aging_limit(self.admissions.spacing(), visible);
         self.sessions
             .values()
+            .filter(|session| eligible(session))
             .filter_map(|session| match session.phase {
                 Phase::Queued { requested_at } => Some((
                     PriorityKey::new(
@@ -554,7 +576,7 @@ impl Engine {
             return;
         }
         loop {
-            let Some(id) = self.best_queued() else {
+            let Some(id) = self.admissible() else {
                 self.admissions.withdraw(self.now);
                 return;
             };
@@ -899,12 +921,15 @@ impl Engine {
         let Some(retired) = session.current_attempt().copied() else {
             return;
         };
+        let holds_open =
+            after == AfterClose::Reconcile && matches!(session.phase, Phase::Opening(_));
         let op = issue(&mut self.next_op);
         session.phase = Phase::Closing {
             retired,
             op,
             after,
             deadline: later(self.now, self.config.close_timeout),
+            holds_open,
         };
         self.closes += 1;
         fx.push(Effect::Close(Target {

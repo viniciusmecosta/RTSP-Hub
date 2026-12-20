@@ -10,6 +10,7 @@ void main() {
         windowsQueue: WindowsQueueMode.latest,
         engine: EngineMode.rust,
         adaptive: false,
+        openCap: true,
       ),
     );
   });
@@ -26,6 +27,9 @@ void main() {
     }
     expect(EngineFlags.parse(adaptive: 'true').adaptive, isTrue);
     expect(EngineFlags.parse(adaptive: 'false').adaptive, isFalse);
+    expect(EngineFlags.parse(openCap: 'false').openCap, isFalse);
+    expect(EngineFlags.parse(openCap: ' TRUE ').openCap, isTrue);
+    expect(EngineFlags.parse(openCap: 'nao').openCap, isTrue);
   });
 
   test('tolerates case and surrounding spaces', () {

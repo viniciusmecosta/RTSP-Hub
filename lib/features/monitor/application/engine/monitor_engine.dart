@@ -196,6 +196,7 @@ class LegacyMonitorEngine extends MonitorEngine {
     _metrics.requested(generation);
     final started = Stopwatch();
     RtspConnectionLease? lease;
+    RtspConnectionLease? openLease;
     status.value = _failures == 0
         ? CameraPlaybackStatus.connecting
         : CameraPlaybackStatus.reconnecting;
@@ -273,6 +274,19 @@ class LegacyMonitorEngine extends MonitorEngine {
       }
       lease?.release();
       lease = null;
+      if (coordinator != null && coordinator.capsOpens) {
+        final ticket = coordinator.requestOpen(
+          priority: connectionPriority,
+          timeout: firstFrameTimeout * 2,
+        );
+        _connectionTicket = ticket;
+        openLease = await ticket.ready;
+        if (identical(_connectionTicket, ticket)) _connectionTicket = null;
+        if (openLease == null || generation != _generation || _disposed) {
+          await playback.close();
+          return;
+        }
+      }
       _metrics.opening(generation);
       await playback.open().timeout(firstFrameTimeout);
       if (generation != _generation || _disposed) return;
@@ -284,6 +298,7 @@ class LegacyMonitorEngine extends MonitorEngine {
             onSignal: () => _metrics.frameSignal(generation),
           )
           .timeout(firstFrameTimeout);
+      openLease?.release();
       if (generation == _generation && !_disposed) {
         final budget = playback.setDecodeBudget(_background);
         _firstFrameLatencyMs = started.elapsedMilliseconds;
@@ -319,6 +334,7 @@ class LegacyMonitorEngine extends MonitorEngine {
       }
     } finally {
       lease?.release();
+      openLease?.release();
     }
   }
 
