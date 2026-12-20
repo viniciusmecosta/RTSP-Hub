@@ -156,7 +156,7 @@ pub struct OpenCommand {
     pub revision: u64,
     pub stream: StreamKind,
     pub options: OpenOptions,
-    pub deadline: Millis,
+    pub deadline: Option<Millis>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

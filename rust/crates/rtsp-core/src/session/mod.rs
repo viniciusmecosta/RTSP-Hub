@@ -116,14 +116,14 @@ pub(crate) struct Opening {
     pub attempt: Attempt,
     pub opened: bool,
     pub frame_signal: bool,
-    pub deadline: Millis,
+    pub deadline: Option<Millis>,
 }
 
 #[derive(Debug, Clone)]
 pub(crate) struct Live {
     pub attempt: Attempt,
     pub video: (u32, u32),
-    pub health_due: Millis,
+    pub health_due: Option<Millis>,
     pub probe: Option<OpId>,
     pub health: PlaybackHealth,
     pub latency: LatencyGuard,
@@ -204,11 +204,11 @@ impl Session {
     pub fn deadline(&self) -> Option<Millis> {
         match &self.phase {
             Phase::Waiting { due, .. } => Some(*due),
-            Phase::Opening(opening) => Some(opening.deadline),
-            Phase::Live(live) => Some(match live.budget.next_deadline() {
-                Some(budget) => budget.min(live.health_due),
-                None => live.health_due,
-            }),
+            Phase::Opening(opening) => opening.deadline,
+            Phase::Live(live) => match (live.budget.next_deadline(), live.health_due) {
+                (Some(budget), Some(health)) => Some(budget.min(health)),
+                (budget, health) => budget.or(health),
+            },
             _ => None,
         }
     }

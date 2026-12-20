@@ -617,7 +617,7 @@ fn next_due_is_the_single_earliest_deadline() {
     let mut h = Harness::new(config);
     let effects = h.send(0, vec![layout(1, &[1], None)]);
     let open = open_for(&effects, 1);
-    assert_eq!(open.deadline, Millis::new(5_000));
+    assert_eq!(open.deadline, Some(Millis::new(5_000)));
     assert_eq!(h.engine.next_due(), Some(Millis::new(5_000)));
     h.send(1_000, vec![Input::Opened(open.target)]);
     assert_eq!(h.engine.next_due(), Some(Millis::new(4_000)));
@@ -658,7 +658,7 @@ fn default_first_frame_timeout_is_eight_seconds() {
     let mut h = Harness::standard();
     let effects = h.send(0, vec![layout(1, &[1], None)]);
     let open = open_for(&effects, 1);
-    assert_eq!(open.deadline, Millis::new(8_000));
+    assert_eq!(open.deadline, Some(Millis::new(8_000)));
     h.send(500, vec![Input::Opened(open.target)]);
     assert_eq!(h.engine.next_due(), Some(Millis::new(8_500)));
 }

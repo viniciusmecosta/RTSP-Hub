@@ -12,7 +12,7 @@ pub use types::{
 };
 
 use crate::clock::Millis;
-use crate::ids::SessionId;
+use crate::ids::{Generation, SessionId};
 use crate::policy::{
     AdmissionProfile, ApplyOutcome, DecodeBudget, DefaultStreamMode, LatencyGuard, PlaybackHealth,
     RenderSize, bytes_for, delay_for, upgrades_focused_stream, use_main_stream,
@@ -32,6 +32,21 @@ enum Reconcile {
     Close,
     Adjust,
     Remove,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Pass {
+    BeforeEvents,
+    AfterEvents,
+}
+
+impl Pass {
+    fn reached(self, deadline: Millis, now: Millis) -> bool {
+        match self {
+            Self::BeforeEvents => deadline < now,
+            Self::AfterEvents => deadline <= now,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -94,11 +109,13 @@ impl Engine {
         self.last_sequence = Some(batch.sequence);
         self.now = batch.now;
         let mut effects = Vec::new();
+        self.run_due(Pass::BeforeEvents, &mut effects);
         for event in batch.events {
             self.apply(event, &mut effects);
         }
-        self.run_due(&mut effects);
+        self.run_due(Pass::AfterEvents, &mut effects);
         self.admit(&mut effects);
+        discard_superseded(&mut effects);
         let state = self.publish();
         Ok(StepOutput {
             effects,
@@ -507,7 +524,7 @@ impl Engine {
         };
         session.generation = generation;
         let op = issue(&mut self.next_op);
-        let deadline = now.saturating_add(self.config.open_timeout);
+        let deadline = later(now, self.config.open_timeout);
         session.phase = Phase::Opening(Opening {
             attempt: Attempt {
                 generation,
@@ -545,7 +562,7 @@ impl Engine {
     }
 
     fn opened(&mut self, target: Target) {
-        let deadline = self.now.saturating_add(self.config.first_frame_timeout);
+        let deadline = later(self.now, self.config.first_frame_timeout);
         match self
             .sessions
             .get_mut(&target.session)
@@ -587,7 +604,7 @@ impl Engine {
         session.phase = Phase::Live(Box::new(Live {
             attempt,
             video: (frame.width, frame.height),
-            health_due: now.saturating_add(HEALTH_INTERVAL),
+            health_due: later(now, HEALTH_INTERVAL),
             probe: None,
             health,
             latency: LatencyGuard::standard(),
@@ -812,7 +829,7 @@ impl Engine {
         self.admissions.dispose(self.now);
     }
 
-    fn run_due(&mut self, fx: &mut Vec<Effect>) {
+    fn run_due(&mut self, pass: Pass, fx: &mut Vec<Effect>) {
         let now = self.now;
         let ids: Vec<SessionId> = self.sessions.keys().copied().collect();
         for id in ids {
@@ -820,8 +837,12 @@ impl Engine {
                 continue;
             };
             let due = match &session.phase {
-                Phase::Waiting { due, .. } if *due <= now => Due::Retry,
-                Phase::Opening(opening) if opening.deadline <= now => {
+                Phase::Waiting { due, .. } if pass.reached(*due, now) => Due::Retry,
+                Phase::Opening(opening)
+                    if opening
+                        .deadline
+                        .is_some_and(|deadline| pass.reached(deadline, now)) =>
+                {
                     Due::Timeout(if opening.opened {
                         FailureCause::FirstFrameTimeout
                     } else {
@@ -840,12 +861,12 @@ impl Engine {
                     self.enqueue(id);
                 }
                 Due::Timeout(cause) => self.fail(id, cause, fx),
-                Due::Live => self.tick_live(id, fx),
+                Due::Live => self.tick_live(id, pass, fx),
             }
         }
     }
 
-    fn tick_live(&mut self, id: SessionId, fx: &mut Vec<Effect>) {
+    fn tick_live(&mut self, id: SessionId, pass: Pass, fx: &mut Vec<Effect>) {
         let now = self.now;
         let Some(session) = self.sessions.get_mut(&id) else {
             return;
@@ -854,17 +875,24 @@ impl Engine {
             return;
         };
         let generation = live.attempt.generation;
-        if live.health_due <= now {
+        if live
+            .health_due
+            .is_some_and(|deadline| pass.reached(deadline, now))
+        {
             let op = issue(&mut self.next_op);
             live.probe = Some(op);
-            live.health_due = now.saturating_add(HEALTH_INTERVAL);
+            live.health_due = later(now, HEALTH_INTERVAL);
             fx.push(Effect::ProbeHealth(Target {
                 session: id,
                 generation,
                 op,
             }));
         }
-        if let Some(request) = live.budget.tick(now) {
+        let budget_due = live
+            .budget
+            .next_deadline()
+            .is_some_and(|deadline| pass.reached(deadline, now));
+        if budget_due && let Some(request) = live.budget.tick(now) {
             let op = issue(&mut self.next_op);
             live.budget_op = Some((op, request.token));
             fx.push(Effect::SetDecodeBudget(
@@ -895,6 +923,29 @@ impl Engine {
         self.published = state.clone();
         Some(state)
     }
+}
+
+fn later(now: Millis, delay: Millis) -> Option<Millis> {
+    now.get().checked_add(delay.get()).map(Millis::new)
+}
+
+fn discard_superseded(effects: &mut Vec<Effect>) {
+    let closing: Vec<(SessionId, Generation)> = effects
+        .iter()
+        .filter_map(|effect| match effect {
+            Effect::Close(target) => Some((target.session, target.generation)),
+            _ => None,
+        })
+        .collect();
+    if closing.is_empty() {
+        return;
+    }
+    effects.retain(|effect| match effect {
+        Effect::SetDecodeBudget(target, _)
+        | Effect::SetTextureSize(target, _)
+        | Effect::ProbeHealth(target) => !closing.contains(&(target.session, target.generation)),
+        Effect::Open(_) | Effect::Close(_) => true,
+    });
 }
 
 fn issue(counter: &mut u64) -> OpId {

@@ -53,3 +53,31 @@ fn review_starve() {
         h.engine.stats()
     );
 }
+
+#[test]
+fn review_late_opened() {
+    let mut h = Harness::standard();
+    let a = opens(&h.send(0, vec![layout(1, &[1], None)]))[0];
+    h.send(8001, vec![Input::Opened(a.target)]);
+    assert_eq!(h.view(1).failure, Some(FailureCause::OpenTimeout));
+}
+
+#[test]
+fn review_overflow() {
+    let (mut h, _) = started_live(1);
+    h.send(u64::MAX, vec![Input::Tick]);
+    assert!(h.now(vec![Input::Tick]).is_empty());
+}
+
+#[test]
+fn effects_superseded_by_close_in_the_same_batch_are_discarded() {
+    let (mut h, open) = started_live(1);
+    let fx = h.send(
+        5_001,
+        vec![Input::Failure(open.target, FailureKind::Unreachable)],
+    );
+    assert!(
+        matches!(fx.as_slice(), [Effect::Close(target)] if target.generation == open.target.generation),
+        "{fx:?}"
+    );
+}
