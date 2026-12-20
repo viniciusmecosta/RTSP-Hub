@@ -71,6 +71,7 @@ final class _CameraSpec {
   Completer<void>? probeMetricsGate;
   Completer<bool>? applyBudgetGate;
   bool keepApplyBudgetGate = false;
+  final List<Completer<bool>> gates = [];
   final List<({int atMs, String path})> opens = [];
   final List<String> skipFrames = [];
   final List<RtspRenderSize?> textureSizes = [];
@@ -185,7 +186,10 @@ final class _FakePlaybackAdapter implements PlaybackAdapter {
     spec.skipFrames.add(skipFrame);
     final gate = spec.applyBudgetGate;
     if (gate != null) {
-      if (!spec.keepApplyBudgetGate) {
+      spec.gates.add(gate);
+      if (spec.keepApplyBudgetGate) {
+        spec.applyBudgetGate = Completer<bool>();
+      } else {
         spec.applyBudgetGate = null;
       }
       return gate.future;
@@ -1070,7 +1074,7 @@ void main() {
 
   for (final delay in [0, 1000, -1, -2]) {
     test(
-      'default budget reconciles after delay=$delay without blinding adaptation',
+      'default budget confirmation delay=$delay gates only unconfirmed loss sampling without retries',
       () {
         fakeAsync((async) {
           final specs = {
@@ -1089,6 +1093,7 @@ void main() {
           controller.updateFocus(null);
           async.flushMicrotasks();
           expect(spec.skipFrames.last, 'default');
+          expect(controller.sessionFor('c2')!.isBackground, isFalse);
           if (delay >= 0) {
             async.elapse(Duration(milliseconds: delay));
             gate.complete(true);
@@ -1099,7 +1104,21 @@ void main() {
             spec.decodeDrops += 25;
             async.elapse(const Duration(seconds: 5));
           }
-          expect(controller.adaptiveStep, isNot(EngineAdaptiveStep.none));
+          expect(spec.skipFrames, ['default', 'nonref', 'default']);
+          if (delay >= 0) {
+            expect(controller.adaptiveStep, isNot(EngineAdaptiveStep.none));
+          } else {
+            expect(controller.adaptiveStep, EngineAdaptiveStep.none);
+            _feedWindows(
+              async,
+              controller,
+              4,
+              renderQueueP95Us: 40000,
+              frameIntervalUs: 16667,
+            );
+            expect(controller.adaptiveStep, EngineAdaptiveStep.deferAndSpace);
+            expect(controller.adaptiveReason, EngineAdaptiveReason.renderQueue);
+          }
           controller.dispose();
           async.flushMicrotasks();
         });
@@ -1206,8 +1225,42 @@ void main() {
 
   for (final delay in [-1, -2]) {
     test(
-      'default budget reconciles after prolonged outage delay=$delay and detects pressure',
+      'unconfirmed default delay=$delay recovers via eligible peer or self confirmation without retries',
       () {
+        fakeAsync((async) {
+          final specs = {
+            'c1': _CameraSpec('c1')..supportsDiagnostics = false,
+            'c2': _CameraSpec('c2'),
+            'c3': _CameraSpec('c3'),
+          };
+          final controller = _controller(async, specs);
+          controller.syncLayout(_layoutIntent(specs));
+          async.elapse(const Duration(seconds: 6));
+          final spec2 = specs['c2']!;
+          final spec3 = specs['c3']!;
+          controller.updateFocus('c1');
+          async.elapse(const Duration(seconds: 1));
+          expect(spec2.skipFrames.last, 'nonref');
+          final gate = Completer<bool>();
+          spec2.keepApplyBudgetGate = true;
+          spec2.applyBudgetGate = gate;
+          controller.updateFocus(null);
+          async.flushMicrotasks();
+          expect(spec2.skipFrames.last, 'default');
+          expect(spec3.skipFrames.last, 'default');
+          if (delay == -2) gate.complete(false);
+          async.flushMicrotasks();
+          async.elapse(const Duration(seconds: 8));
+          expect(spec2.skipFrames, ['default', 'nonref', 'default']);
+          for (var i = 0; i < 8; i++) {
+            spec3.decodeDrops += 25;
+            async.elapse(const Duration(seconds: 5));
+          }
+          expect(controller.adaptiveStep, isNot(EngineAdaptiveStep.none));
+          controller.dispose();
+          async.flushMicrotasks();
+        });
+
         fakeAsync((async) {
           final specs = {
             'c1': _CameraSpec('c1')..supportsDiagnostics = false,
@@ -1229,9 +1282,25 @@ void main() {
           if (delay == -2) gate.complete(false);
           async.flushMicrotasks();
           async.elapse(const Duration(seconds: 8));
+          for (var i = 0; i < 6; i++) {
+            spec.decodeDrops += 25;
+            async.elapse(const Duration(seconds: 5));
+          }
+          expect(controller.adaptiveStep, EngineAdaptiveStep.none);
+          expect(spec.skipFrames, ['default', 'nonref', 'default']);
+
           spec.applyBudgetGate = null;
           spec.keepApplyBudgetGate = false;
-          for (var i = 0; i < 24; i++) {
+          if (delay == -1) {
+            gate.complete(true);
+            async.flushMicrotasks();
+          } else {
+            controller.updateFocus('c1');
+            async.flushMicrotasks();
+            controller.updateFocus(null);
+            async.flushMicrotasks();
+          }
+          for (var i = 0; i < 12; i++) {
             spec.decodeDrops += 25;
             async.elapse(const Duration(seconds: 5));
           }
@@ -1245,12 +1314,13 @@ void main() {
 
   for (final delay in [0, -1, -2]) {
     test(
-      'default budget reconciles after prolonged outage delay=$delay without getting stuck in step one',
+      'step one recovers cleanly via eligible peer or self default confirmation for delay=$delay',
       () {
         fakeAsync((async) {
           final specs = {
             'c1': _CameraSpec('c1')..supportsDiagnostics = false,
             'c2': _CameraSpec('c2'),
+            if (delay != 0) 'c3': _CameraSpec('c3'),
           };
           final controller = _controller(async, specs);
           controller.syncLayout(_layoutIntent(specs));
@@ -1277,17 +1347,163 @@ void main() {
           if (delay == -2) gate.complete(false);
           async.flushMicrotasks();
           async.elapse(const Duration(seconds: 8));
-          spec.applyBudgetGate = null;
-          spec.keepApplyBudgetGate = false;
           for (var i = 0; i < 24; i++) {
+            if (delay != 0) {
+              spec.decodeDrops += 25;
+            }
             async.elapse(const Duration(seconds: 5));
           }
           expect(controller.adaptiveStep, EngineAdaptiveStep.none);
           controller.dispose();
           async.flushMicrotasks();
         });
+
+        if (delay != 0) {
+          fakeAsync((async) {
+            final specs = {
+              'c1': _CameraSpec('c1')..supportsDiagnostics = false,
+              'c2': _CameraSpec('c2'),
+            };
+            final controller = _controller(async, specs);
+            controller.syncLayout(_layoutIntent(specs));
+            async.elapse(const Duration(seconds: 6));
+            final spec = specs['c2']!;
+            _feedWindows(
+              async,
+              controller,
+              4,
+              droppedFrames: 20,
+              totalFrames: 100,
+            );
+            expect(controller.adaptiveStep, EngineAdaptiveStep.deferAndSpace);
+            controller.updateFocus('c1');
+            async.elapse(const Duration(seconds: 1));
+            final gate = Completer<bool>();
+            spec.keepApplyBudgetGate = true;
+            spec.applyBudgetGate = gate;
+            controller.updateFocus(null);
+            async.flushMicrotasks();
+            if (delay == -2) gate.complete(false);
+            async.elapse(const Duration(seconds: 65));
+            expect(controller.adaptiveStep, EngineAdaptiveStep.deferAndSpace);
+            spec.applyBudgetGate = null;
+            spec.keepApplyBudgetGate = false;
+            if (delay == -1) {
+              gate.complete(true);
+              async.flushMicrotasks();
+            } else {
+              controller.updateFocus('c1');
+              async.flushMicrotasks();
+              controller.updateFocus(null);
+              async.flushMicrotasks();
+            }
+            for (var i = 0; i < 24; i++) {
+              async.elapse(const Duration(seconds: 5));
+            }
+            expect(controller.adaptiveStep, EngineAdaptiveStep.none);
+            controller.dispose();
+            async.flushMicrotasks();
+          });
+        }
       },
     );
+  }
+
+  for (final mode in ['ok', 'never', 'rejected', 'late', 'longPending']) {
+    test('focus returns after nonref $mode without stuck background', () {
+      fakeAsync((async) {
+        final specs = {
+          'c1': _CameraSpec('c1')..supportsDiagnostics = false,
+          'c2': _CameraSpec('c2'),
+        };
+        final controller = _controller(async, specs);
+        controller.syncLayout(_layoutIntent(specs));
+        async.elapse(const Duration(seconds: 6));
+        final spec = specs['c2']!;
+        final gate = Completer<bool>();
+        spec.applyBudgetGate = gate;
+        controller.updateFocus('c1');
+        async.flushMicrotasks();
+        expect(spec.skipFrames.last, 'nonref');
+        expect(controller.sessionFor('c2')!.isBackground, isTrue);
+        if (mode == 'ok' || mode == 'rejected') gate.complete(mode == 'ok');
+        async.elapse(
+          Duration(milliseconds: mode == 'longPending' ? 1000 : 200),
+        );
+        controller.updateFocus(null);
+        async.flushMicrotasks();
+        expect(controller.sessionFor('c2')!.isBackground, isFalse);
+        async.elapse(const Duration(seconds: 2));
+        if (mode == 'late') gate.complete(true);
+        for (var i = 0; i < 24; i++) {
+          spec.decodeDrops += 25;
+          async.elapse(const Duration(seconds: 5));
+        }
+        if (mode == 'ok' || mode == 'rejected') {
+          expect(controller.adaptiveStep, isNot(EngineAdaptiveStep.none));
+        } else {
+          expect(controller.adaptiveStep, EngineAdaptiveStep.none);
+          if (mode == 'never' || mode == 'longPending') {
+            gate.complete(false);
+            async.flushMicrotasks();
+          } else {
+            controller.updateFocus('c1');
+            async.flushMicrotasks();
+            controller.updateFocus(null);
+            async.flushMicrotasks();
+          }
+          for (var i = 0; i < 12; i++) {
+            spec.decodeDrops += 25;
+            async.elapse(const Duration(seconds: 5));
+          }
+          expect(controller.adaptiveStep, isNot(EngineAdaptiveStep.none));
+        }
+        controller.dispose();
+        async.flushMicrotasks();
+      });
+    });
+  }
+
+  for (final recover in [false, true]) {
+    test('pending nonref writes do not accumulate recover=$recover', () {
+      fakeAsync((async) {
+        final specs = {
+          'c1': _CameraSpec('c1')..supportsDiagnostics = false,
+          'c2': _CameraSpec('c2'),
+        };
+        final controller = _controller(async, specs);
+        controller.syncLayout(_layoutIntent(specs));
+        async.elapse(const Duration(seconds: 6));
+        final spec = specs['c2']!;
+        final gate = Completer<bool>();
+        spec.keepApplyBudgetGate = true;
+        spec.applyBudgetGate = gate;
+        controller.updateFocus('c1');
+        async.elapse(const Duration(seconds: 120));
+        final pending = spec.gates.where((g) => !g.isCompleted).length;
+        expect(pending, 1);
+        expect(spec.gates.toSet().length, 1);
+        if (recover) {
+          spec.keepApplyBudgetGate = false;
+          spec.applyBudgetGate = null;
+          spec.gates.last.complete(true);
+          async.flushMicrotasks();
+          controller.updateFocus(null);
+          async.elapse(const Duration(seconds: 12));
+          expect(spec.skipFrames.last, 'default');
+          expect(controller.sessionFor('c2')!.isBackground, isFalse);
+          if (!gate.isCompleted) gate.complete(true);
+          async.elapse(const Duration(seconds: 10));
+          for (var i = 0; i < 24; i++) {
+            spec.decodeDrops += 25;
+            async.elapse(const Duration(seconds: 5));
+          }
+          expect(controller.adaptiveStep, isNot(EngineAdaptiveStep.none));
+        }
+        controller.dispose();
+        async.flushMicrotasks();
+      });
+    });
   }
 }
 
