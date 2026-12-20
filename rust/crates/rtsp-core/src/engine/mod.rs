@@ -14,8 +14,8 @@ pub use types::{
 use crate::clock::Millis;
 use crate::ids::{Generation, SessionId};
 use crate::policy::{
-    AdmissionProfile, ApplyOutcome, DecodeBudget, DefaultStreamMode, LatencyGuard, PlaybackHealth,
-    RenderSize, bytes_for, delay_for, upgrades_focused_stream, use_main_stream,
+    AdmissionProfile, ApplyOutcome, DecodeBudget, DefaultStreamMode, FailureKind, LatencyGuard,
+    PlaybackHealth, RenderSize, bytes_for, delay_for, upgrades_focused_stream, use_main_stream,
 };
 use crate::scheduler::{
     Admissions, HEALTH_INTERVAL, JitterSource, PriorityKey, aging_limit, earliest,
@@ -281,10 +281,12 @@ impl Engine {
             Input::FirstFrame(target, frame) => self.first_frame(target, frame, fx),
             Input::Sample(target, sample) => self.sample(target, sample, fx),
             Input::Failure(target, kind) => {
-                if self.attempt_matches(target) {
-                    self.fail(target.session, FailureCause::Reported(kind), fx);
-                } else {
+                if !self.attempt_matches(target) {
                     self.ignored += 1;
+                } else if kind.is_decode() {
+                    self.note_decode(target.session, kind);
+                } else {
+                    self.fail(target.session, FailureCause::Reported(kind), fx);
                 }
             }
             Input::EffectResult(target, outcome) => self.effect_result(target, outcome, fx),
@@ -593,6 +595,7 @@ impl Engine {
             opened: false,
             frame_signal: false,
             deadline,
+            decode: None,
         });
         self.opens += 1;
         fx.push(Effect::Open(OpenCommand {
@@ -708,6 +711,13 @@ impl Engine {
                 },
                 size,
             ));
+        }
+    }
+
+    fn note_decode(&mut self, id: SessionId, kind: FailureKind) {
+        match self.sessions.get_mut(&id).map(|session| &mut session.phase) {
+            Some(Phase::Opening(opening)) => opening.decode = Some(kind),
+            _ => self.ignored += 1,
         }
     }
 
@@ -904,10 +914,10 @@ impl Engine {
                         .deadline
                         .is_some_and(|deadline| pass.reached(deadline, now)) =>
                 {
-                    Due::Timeout(if opening.opened {
-                        FailureCause::FirstFrameTimeout
-                    } else {
-                        FailureCause::OpenTimeout
+                    Due::Timeout(match opening.decode {
+                        Some(kind) => FailureCause::Reported(kind),
+                        None if opening.opened => FailureCause::FirstFrameTimeout,
+                        None => FailureCause::OpenTimeout,
                     })
                 }
                 Phase::Live(_) if pass == Pass::AfterEvents => Due::Live,

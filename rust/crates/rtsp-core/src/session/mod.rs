@@ -121,6 +121,7 @@ pub(crate) struct Opening {
     pub opened: bool,
     pub frame_signal: bool,
     pub deadline: Option<Millis>,
+    pub decode: Option<FailureKind>,
 }
 
 #[derive(Debug, Clone)]

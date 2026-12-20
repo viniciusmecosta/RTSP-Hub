@@ -654,6 +654,66 @@ fn open_timeout_and_first_frame_timeout_are_distinct() {
 }
 
 #[test]
+fn decode_failure_while_opening_waits_and_labels_the_timeout() {
+    let mut h = Harness::standard();
+    let effects = h.send(0, vec![layout(1, &[1, 2], None)]);
+    let first = open_for(&effects, 1);
+    let effects = h.advance_to(200);
+    let second = open_for(&effects, 2);
+    let effects = h.send(
+        500,
+        vec![
+            Input::Opened(first.target),
+            Input::Failure(first.target, FailureKind::CodecFailure),
+            Input::Failure(second.target, FailureKind::UnsupportedCodec),
+        ],
+    );
+    assert!(closes(&effects).is_empty());
+    assert_eq!(h.view(1).failure, None);
+    let effects = h.advance_to(8_500);
+    assert_eq!(closes(&effects).len(), 2);
+    let codec = h.view(1);
+    assert_eq!(
+        codec.failure,
+        Some(FailureCause::Reported(FailureKind::CodecFailure))
+    );
+    assert_eq!(codec.status, SessionStatus::Reconnecting);
+    let unsupported = h.view(2);
+    assert_eq!(
+        unsupported.failure,
+        Some(FailureCause::Reported(FailureKind::UnsupportedCodec))
+    );
+    assert_eq!(unsupported.status, SessionStatus::Error);
+}
+
+#[test]
+fn decode_failure_before_first_frame_does_not_close_the_session() {
+    let mut h = Harness::standard();
+    let effects = h.send(0, vec![layout(1, &[1], None)]);
+    let open = open_for(&effects, 1);
+    let effects = h.send(
+        100,
+        vec![
+            Input::Opened(open.target),
+            Input::Failure(open.target, FailureKind::MalformedStream),
+            Input::FirstFrame(open.target, frame()),
+        ],
+    );
+    assert!(closes(&effects).is_empty());
+    let view = h.view(1);
+    assert!(view.ready);
+    assert_eq!(view.failure, None);
+    let ignored = h.engine.stats().ignored_events;
+    let effects = h.send(
+        200,
+        vec![Input::Failure(open.target, FailureKind::CodecFailure)],
+    );
+    assert!(closes(&effects).is_empty());
+    assert!(h.view(1).ready);
+    assert_eq!(h.engine.stats().ignored_events, ignored + 1);
+}
+
+#[test]
 fn default_first_frame_timeout_is_eight_seconds() {
     let mut h = Harness::standard();
     let effects = h.send(0, vec![layout(1, &[1], None)]);
