@@ -168,7 +168,7 @@ fn fourth_camera_enters_only_after_a_real_first_frame() {
 }
 
 #[test]
-fn failure_releases_the_slot() {
+fn failure_holds_the_slot_until_the_close_is_confirmed() {
     let mut h = capped(true);
     let effects = h.send(0, vec![grid(AdmissionProfile::Light, &[1, 2, 3], None)]);
     let first = open_for(&effects, 1);
@@ -178,19 +178,38 @@ fn failure_releases_the_slot() {
         1_200,
         vec![Input::Failure(first.target, FailureKind::ConnectionRefused)],
     );
-    assert_eq!(closes(&effects).len(), 1);
+    let pending = closes(&effects);
+    assert_eq!(pending.len(), 1);
+    assert!(opens(&effects).is_empty());
+    assert_eq!(in_flight(&h), 2);
+    let effects = h.send(1_300, vec![Input::Closed(pending[0])]);
     assert_eq!(open_for(&effects, 3).source, source(3));
 }
 
 #[test]
-fn open_timeout_releases_the_slot() {
+fn open_timeout_holds_the_slot_until_the_close_is_confirmed() {
     let mut h = capped(true);
     h.send(0, vec![grid(AdmissionProfile::Light, &[1, 2, 3], None)]);
     let before = h.advance_to(7_999);
     assert_eq!(opens(&before).len(), 1);
     let effects = h.advance_to(8_000);
-    assert_eq!(closes(&effects).len(), 1);
+    let pending = closes(&effects);
+    assert_eq!(pending.len(), 1);
+    assert!(opens(&effects).is_empty());
+    let effects = h.send(8_100, vec![Input::Closed(pending[0])]);
     assert_eq!(open_for(&effects, 3).source, source(3));
+}
+
+#[test]
+fn timed_out_opens_with_hung_closes_keep_the_cap() {
+    let mut h = capped(true);
+    h.send(0, vec![grid(AdmissionProfile::Light, &[1, 2, 3, 4], None)]);
+    h.advance_to(8_400);
+    assert_eq!(open_times(&h).len(), 2);
+    assert_eq!(in_flight(&h), 2);
+    let effects = h.advance_to(8_000 + DEFAULT_CLOSE_TIMEOUT.get());
+    assert_eq!(opens(&effects).len(), 1);
+    assert!(in_flight(&h) <= 2);
 }
 
 #[test]

@@ -921,8 +921,7 @@ impl Engine {
         let Some(retired) = session.current_attempt().copied() else {
             return;
         };
-        let holds_open =
-            after == AfterClose::Reconcile && matches!(session.phase, Phase::Opening(_));
+        let holds_open = matches!(session.phase, Phase::Opening(_));
         let op = issue(&mut self.next_op);
         session.phase = Phase::Closing {
             retired,

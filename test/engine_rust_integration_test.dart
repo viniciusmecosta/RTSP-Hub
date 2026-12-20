@@ -714,6 +714,84 @@ void main() {
       );
     }
 
+    for (final mode in [EngineMode.rust, EngineMode.legacy]) {
+      test(
+        '${mode.name} keeps the cap while timed-out opens still await stop',
+        () {
+          fakeAsync((async) {
+            final gate = Completer<void>();
+            final behaviors = {
+              for (var i = 1; i <= 4; i++)
+                'cam-$i': _CameraBehavior('cam-$i')
+                  ..holdOpen = true
+                  ..closeGate = gate,
+            };
+            final log = _FleetLog();
+            final controller = MonitorController(
+              flags: EngineFlags(engine: mode),
+              bridgeFactory: ({required clock, required latch}) =>
+                  SyncEngineBridge(clock: clock),
+              clock: () => async.elapsed.inMilliseconds,
+              fallbackLatch: EngineFallbackLatch(),
+              playerFactory: _UriAwarePlayerFactory(behaviors, log),
+              legacyConnectionSpacing: Duration.zero,
+            );
+            controller.syncLayout(_intent(behaviors, resourceMode: 'light'));
+            async.elapse(const Duration(seconds: 7));
+            expect(log.openedUris.keys, hasLength(2));
+            async.elapse(const Duration(milliseconds: 1400));
+            final opening = log.deferredPlayers
+                .where((p) => p._opened && !p.isDisposed && p.behavior.holdOpen)
+                .length;
+            gate.complete();
+            controller.dispose();
+            async.elapse(const Duration(seconds: 20));
+            expect(opening, lessThanOrEqualTo(2));
+          });
+        },
+      );
+    }
+
+    test('legacy frees confirmed closes during layout replacement', () {
+      fakeAsync((async) {
+        final behaviors = {
+          for (var i = 1; i <= 4; i++)
+            'cam-$i': _CameraBehavior('cam-$i')..holdOpen = i <= 2,
+        };
+        final log = _FleetLog();
+        final controller = MonitorController(
+          flags: const EngineFlags(engine: EngineMode.legacy),
+          clock: () => async.elapsed.inMilliseconds,
+          fallbackLatch: EngineFallbackLatch(),
+          playerFactory: _UriAwarePlayerFactory(behaviors, log),
+          legacyConnectionSpacing: Duration.zero,
+        );
+        controller.syncLayout(
+          _intent(
+            behaviors,
+            slotIds: ['cam-1', 'cam-2'],
+            resourceMode: 'light',
+          ),
+        );
+        async.elapse(const Duration(seconds: 1));
+        expect(log.openedUris.keys, hasLength(2));
+        controller.syncLayout(
+          _intent(
+            behaviors,
+            slotIds: ['cam-3', 'cam-4'],
+            resourceMode: 'light',
+          ),
+        );
+        async.elapse(const Duration(seconds: 1));
+        expect(log.openCounts['cam-1'], 0);
+        expect(log.openCounts['cam-2'], 0);
+        final blocked = controller.connectionCoordinator.queuedOpens;
+        controller.dispose();
+        async.elapse(const Duration(seconds: 20));
+        expect(blocked, 0);
+      });
+    });
+
     test('legacy cap holds the slot until the first frame or failure', () {
       fakeAsync((async) {
         final behaviors = {
