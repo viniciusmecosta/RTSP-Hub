@@ -422,7 +422,7 @@ final class MonitorController {
     _rustEngines.clear();
     _legacyMeta.clear();
     _notifySessionsChanged();
-    await _releaseSessions(old);
+    unawaited(_releaseSessions(old));
   }
 
   void resizeSlot(int slotIndex, Size physicalSize) {

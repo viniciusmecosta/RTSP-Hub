@@ -1035,6 +1035,83 @@ void main() {
         },
       );
     }
+
+    testWidgets(
+      'legacy HD switch reopens healthy cameras while another dispose is stuck',
+      (tester) async {
+        tester.view.devicePixelRatio = 1;
+        tester.view.physicalSize = const Size(1280, 800);
+        addTearDown(tester.view.reset);
+        final gate = Completer<void>();
+        final fleet = {
+          'stuck': _CameraBehavior('stuck')
+            ..holdOpen = true
+            ..closeGate = gate,
+          'healthy': _CameraBehavior('healthy'),
+        };
+        final store = await makeStore(fleet);
+        addTearDown(store.dispose);
+        final log = _FleetLog();
+        Future<void> advance(Duration step, int times) async {
+          for (var i = 0; i < times; i++) {
+            await tester.pump(step);
+            await tester.runAsync(
+              () => Future<void>.delayed(const Duration(milliseconds: 25)),
+            );
+          }
+        }
+
+        await tester.pumpWidget(
+          AppScope(
+            store: store,
+            child: MaterialApp(
+              home: MonitorPage(
+                onExit: () {},
+                onConfigure: () {},
+                now: tester.binding.clock.now,
+                engineFlags: const EngineFlags(
+                  engine: EngineMode.legacy,
+                  adaptive: false,
+                ),
+                fallbackLatch: EngineFallbackLatch(),
+                engineClock: () =>
+                    tester.binding.clock.now().millisecondsSinceEpoch,
+                playerFactory: _UriAwarePlayerFactory(fleet, log),
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+        await advance(const Duration(milliseconds: 100), 20);
+        expect(log.openedUris['healthy']!.length, 1);
+        expect(log.openCounts['healthy'], 1);
+
+        await tester.tap(find.byKey(const ValueKey('monitor-camera-slot-0')));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 300));
+        await tester.tap(find.byKey(const ValueKey('monitor-stream-hd')));
+        await tester.pump();
+        await advance(const Duration(seconds: 1), 120);
+
+        final healthyReopened = log.openedUris['healthy']!.length;
+        final healthyOpenCount = log.openCounts['healthy'];
+        final stuckOpened = log.openedUris['stuck']!.length;
+        final stuckOpenCount = log.openCounts['stuck'];
+        await tester.pumpWidget(const SizedBox());
+        await tester.pump();
+        gate.complete();
+        await tester.pump(const Duration(seconds: 20));
+
+        expect(
+          healthyReopened,
+          2,
+          reason: 'healthy camera should reopen in HD instead of hanging on stuck camera teardown',
+        );
+        expect(healthyOpenCount, 1);
+        expect(stuckOpened, 1);
+        expect(stuckOpenCount, 1);
+      },
+    );
   });
 
   group('open cap', () {
