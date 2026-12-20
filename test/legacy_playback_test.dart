@@ -249,6 +249,45 @@ class _TileSession extends RtspSession {
 }
 
 void main() {
+  test('probe cancelled during prepare returns while the dispose is stuck', () {
+    fakeAsync((time) {
+      final factory = _Factory();
+      final tuningGate = Completer<void>();
+      final disposeGate = Completer<void>();
+      factory.player.backend.holdTuning = tuningGate;
+      factory.player.holdDispose = disposeGate;
+      final session = factory.session();
+
+      var startDone = false;
+      var probeFlowDone = false;
+      unawaited(() async {
+        await session.start();
+        startDone = true;
+        await session.disposeProbe();
+        probeFlowDone = true;
+      }());
+
+      time.flushMicrotasks();
+      expect(factory.player.backend.tuningStarted.isCompleted, isTrue);
+
+      unawaited(session.disposeSession());
+      time.flushMicrotasks();
+
+      tuningGate.complete();
+      time.elapse(const Duration(minutes: 2));
+
+      final finishedBeforeDispose = startDone && probeFlowDone;
+      disposeGate.complete();
+      time.flushMicrotasks();
+
+      expect(
+        finishedBeforeDispose,
+        isTrue,
+        reason: 'cancelling probe during prepare must not hang awaiting stuck dispose past 3.6s',
+      );
+    });
+  });
+
   test('probe disposal stops waiting while the player dispose is stuck', () {
     fakeAsync((time) {
       final factory = _Factory();

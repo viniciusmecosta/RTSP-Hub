@@ -226,7 +226,7 @@ class LegacyMonitorEngine extends MonitorEngine {
       _playback = playback;
       await playback.prepare(liveTuning: liveTuningEnabled());
       if (generation != _generation || _disposed) {
-        await _closePlayback(playback);
+        unawaited(_closePlayback(playback));
         return;
       }
       playback.attachSurface();
@@ -273,7 +273,7 @@ class LegacyMonitorEngine extends MonitorEngine {
         notifyListeners();
       });
       if (generation != _generation || _disposed) {
-        await playback.close();
+        unawaited(_closePlayback(playback));
         return;
       }
       lease?.release();
@@ -285,7 +285,7 @@ class LegacyMonitorEngine extends MonitorEngine {
         if (identical(_connectionTicket, ticket)) _connectionTicket = null;
         if (openLease == null || generation != _generation || _disposed) {
           if (openLease != null) _openSlot = (playback, openLease);
-          await _closePlayback(playback);
+          unawaited(_closePlayback(playback));
           return;
         }
         _openSlot = (playback, openLease);
