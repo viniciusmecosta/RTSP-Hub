@@ -5,10 +5,10 @@ use std::collections::BTreeMap;
 
 pub use error::EngineError;
 pub use types::{
-    Batch, DEFAULT_FIRST_FRAME_TIMEOUT, DEFAULT_OPEN_TIMEOUT, ENGINE_VERSION, Effect, EffectError,
-    EffectOutcome, EngineConfig, EngineState, EngineStats, FrameInfo, Input, Layout,
-    LayoutSettings, MAX_EVENTS, MAX_SLOTS, OpenCommand, OpenOptions, Sample, SlotSpec, StepOutput,
-    Target,
+    Batch, DEFAULT_CLOSE_TIMEOUT, DEFAULT_FIRST_FRAME_TIMEOUT, DEFAULT_OPEN_TIMEOUT,
+    ENGINE_VERSION, Effect, EffectError, EffectOutcome, EngineConfig, EngineState, EngineStats,
+    FrameInfo, Input, Layout, LayoutSettings, MAX_EVENTS, MAX_SLOTS, MAX_STUCK, OpenCommand,
+    OpenOptions, Sample, SlotSpec, StepOutput, Target,
 };
 
 use crate::clock::Millis;
@@ -55,6 +55,7 @@ enum Due {
     Retry,
     Timeout(FailureCause),
     Live,
+    Strand,
 }
 
 #[derive(Debug, Clone)]
@@ -65,6 +66,7 @@ pub struct Engine {
     now: Millis,
     active: bool,
     shutdown: bool,
+    recovery: bool,
     layout: Option<Layout>,
     boxes: Vec<Option<(u32, u32)>>,
     sessions: BTreeMap<SessionId, Session>,
@@ -81,7 +83,10 @@ pub struct Engine {
 
 impl Engine {
     pub fn new(config: EngineConfig) -> Result<Self, EngineError> {
-        if config.first_frame_timeout == Millis::ZERO || config.open_timeout == Millis::ZERO {
+        if config.first_frame_timeout == Millis::ZERO
+            || config.open_timeout == Millis::ZERO
+            || config.close_timeout == Millis::ZERO
+        {
             return Err(EngineError::ZeroTimeout);
         }
         Ok(Self {
@@ -91,6 +96,7 @@ impl Engine {
             now: Millis::ZERO,
             active: true,
             shutdown: false,
+            recovery: false,
             layout: None,
             boxes: Vec::new(),
             sessions: BTreeMap::new(),
@@ -135,10 +141,11 @@ impl Engine {
     }
 
     pub fn next_due(&self) -> Option<Millis> {
-        self.sessions
-            .values()
-            .map(Session::deadline)
-            .fold(self.admissions.next_wakeup(self.has_queued()), earliest)
+        self.sessions.values().map(Session::deadline).fold(
+            self.admissions
+                .next_wakeup(self.admitting() && self.has_queued()),
+            earliest,
+        )
     }
 
     pub fn state(&self) -> EngineState {
@@ -150,6 +157,7 @@ impl Engine {
         EngineState {
             sessions,
             pending_opens: self.pending_opens(),
+            recovery: self.recovery,
         }
     }
 
@@ -165,6 +173,8 @@ impl Engine {
             coordinator_queued: self.admissions.queued(),
             coordinator_active: self.admissions.active(),
             pending_opens: self.pending_opens(),
+            stuck: self.stuck(),
+            recovery: self.recovery,
             opens: self.opens,
             closes: self.closes,
             ignored_events: self.ignored,
@@ -416,7 +426,7 @@ impl Engine {
             Phase::Opening(_) => Reconcile::Nothing,
             Phase::Live(live) if !desired || !live.attempt.serves(&intent) => Reconcile::Close,
             Phase::Live(_) => Reconcile::Adjust,
-            Phase::Closing { .. } => Reconcile::Nothing,
+            Phase::Closing { .. } | Phase::Stuck { .. } => Reconcile::Nothing,
             Phase::Failed { .. } if !retained => Reconcile::Remove,
             Phase::Failed { revision, .. } if *revision != intent.revision => Reconcile::Refresh,
             Phase::Failed { .. } => Reconcile::Nothing,
@@ -469,6 +479,10 @@ impl Engine {
         self.set_phase(id, Phase::Queued { requested_at: now });
     }
 
+    fn admitting(&self) -> bool {
+        self.active && !self.shutdown && !self.recovery
+    }
+
     fn has_queued(&self) -> bool {
         self.sessions
             .values()
@@ -496,7 +510,7 @@ impl Engine {
     }
 
     fn admit(&mut self, fx: &mut Vec<Effect>) {
-        if self.shutdown || !self.active {
+        if !self.admitting() {
             self.admissions.withdraw(self.now);
             return;
         }
@@ -756,7 +770,10 @@ impl Engine {
             return;
         };
         let (retired, after) = match &session.phase {
-            Phase::Closing { retired, op, after }
+            Phase::Closing {
+                retired, op, after, ..
+            }
+            | Phase::Stuck { retired, op, after }
                 if retired.generation.is_current(target.generation) && *op == target.op =>
             {
                 (*retired, *after)
@@ -816,7 +833,12 @@ impl Engine {
             return;
         };
         let op = issue(&mut self.next_op);
-        session.phase = Phase::Closing { retired, op, after };
+        session.phase = Phase::Closing {
+            retired,
+            op,
+            after,
+            deadline: later(self.now, self.config.close_timeout),
+        };
         self.closes += 1;
         fx.push(Effect::Close(Target {
             session: id,
@@ -855,6 +877,10 @@ impl Engine {
                     })
                 }
                 Phase::Live(_) => Due::Live,
+                Phase::Closing {
+                    deadline: Some(deadline),
+                    ..
+                } if pass.reached(*deadline, now) => Due::Strand,
                 _ => Due::Nothing,
             };
             match due {
@@ -867,8 +893,33 @@ impl Engine {
                 }
                 Due::Timeout(cause) => self.fail(id, cause, fx),
                 Due::Live => self.tick_live(id, pass, fx),
+                Due::Strand => self.strand(id),
             }
         }
+    }
+
+    fn strand(&mut self, id: SessionId) {
+        if self.stuck() >= MAX_STUCK {
+            self.recovery = true;
+            self.remove(id);
+            return;
+        }
+        let Some(session) = self.sessions.get_mut(&id) else {
+            return;
+        };
+        if let Phase::Closing {
+            retired, op, after, ..
+        } = session.phase
+        {
+            session.phase = Phase::Stuck { retired, op, after };
+        }
+    }
+
+    fn stuck(&self) -> usize {
+        self.sessions
+            .values()
+            .filter(|session| matches!(session.phase, Phase::Stuck { .. }))
+            .count()
     }
 
     fn tick_live(&mut self, id: SessionId, pass: Pass, fx: &mut Vec<Effect>) {

@@ -125,3 +125,61 @@ fn replay_only_answers_the_last_identical_batch() {
         Err(EngineError::StaleSequence { last: 2, found: 1 })
     );
 }
+
+#[test]
+fn review_closing_unbounded() {
+    let mut h = Harness::standard();
+    for i in 1..=300 {
+        h.send(i * 180, vec![layout(i, &[i], None)]);
+    }
+    assert!(h.engine.stats().sessions <= 256, "{:?}", h.engine.stats());
+}
+
+#[test]
+fn unconfirmed_close_strands_the_camera_until_closed_arrives() {
+    let (mut h, open) = started_live(1);
+    let close = closes(&h.send(1_000, vec![layout(2, &[], None)]))[0];
+    assert_eq!(h.engine.next_due(), Some(Millis::new(11_000)));
+    h.advance_to(11_000);
+    assert_eq!(h.engine.stats().stuck, 1);
+    let mut effects = h.send(12_000, vec![layout(3, &[1], None)]);
+    effects.extend(h.advance_to(60_000));
+    assert!(opens(&effects).is_empty(), "{effects:?}");
+    let view = h.view(1);
+    assert_eq!(view.session, open.target.session);
+    assert_eq!(view.status, SessionStatus::Error);
+    assert_eq!(view.failure, Some(FailureCause::CloseTimeout));
+    let ignored = h.engine.stats().ignored_events;
+    h.now(vec![Input::Failure(open.target, FailureKind::Timeout)]);
+    assert_eq!(h.engine.stats().ignored_events, ignored + 1);
+    let effects = h.now(vec![Input::Closed(close)]);
+    let reopened = open_for(&effects, 1);
+    assert_eq!(reopened.target.generation, Generation::new(2));
+    assert_eq!(h.engine.stats().stuck, 0);
+}
+
+#[test]
+fn stranded_closes_beyond_the_limit_enter_recovery_without_reopening() {
+    let mut h = Harness::standard();
+    let mut revision = 0;
+    let mut source_id = 0;
+    while !h.engine.stats().recovery {
+        revision += 1;
+        source_id += 1;
+        let at = h.now + 180;
+        let effects = h.send(at, vec![layout(revision, &[source_id], None)]);
+        for open in opens(&effects) {
+            h.now(vec![
+                Input::Opened(open.target),
+                Input::FirstFrame(open.target, frame()),
+            ]);
+        }
+        assert!(revision < 1_000);
+    }
+    assert!(h.state().recovery);
+    assert_eq!(h.engine.stats().stuck, MAX_STUCK);
+    let mut effects = h.send(h.now + 1_000, vec![layout(revision + 1, &[9_999], None)]);
+    effects.extend(h.advance_to(h.now + 60_000));
+    assert!(opens(&effects).is_empty(), "{effects:?}");
+    assert!(h.engine.stats().sessions <= MAX_STUCK + 1);
+}

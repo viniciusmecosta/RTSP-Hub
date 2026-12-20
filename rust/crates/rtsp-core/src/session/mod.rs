@@ -41,6 +41,7 @@ pub enum FailureCause {
     MissingConfig,
     EffectRejected,
     GenerationExhausted,
+    CloseTimeout,
 }
 
 impl FailureCause {
@@ -52,7 +53,10 @@ impl FailureCause {
             | Self::Stalled
             | Self::LatencyResync
             | Self::EffectRejected => true,
-            Self::MissingSecret | Self::MissingConfig | Self::GenerationExhausted => false,
+            Self::MissingSecret
+            | Self::MissingConfig
+            | Self::GenerationExhausted
+            | Self::CloseTimeout => false,
         }
     }
 }
@@ -156,6 +160,12 @@ pub(crate) enum Phase {
         retired: Attempt,
         op: OpId,
         after: AfterClose,
+        deadline: Option<Millis>,
+    },
+    Stuck {
+        retired: Attempt,
+        op: OpId,
+        after: AfterClose,
     },
     Failed {
         cause: FailureCause,
@@ -205,6 +215,7 @@ impl Session {
         match &self.phase {
             Phase::Waiting { due, .. } => Some(*due),
             Phase::Opening(opening) => opening.deadline,
+            Phase::Closing { deadline, .. } => *deadline,
             Phase::Live(live) => match (live.budget.next_deadline(), live.health_due) {
                 (Some(budget), Some(health)) => Some(budget.min(health)),
                 (budget, health) => budget.or(health),
@@ -238,7 +249,7 @@ impl Session {
                 AfterClose::Reconcile if desired => (connecting, None),
                 AfterClose::Reconcile => (resting, None),
             },
-            Phase::Failed { .. } => (SessionStatus::Error, None),
+            Phase::Failed { .. } | Phase::Stuck { .. } => (SessionStatus::Error, None),
         };
         SessionView {
             session: self.id,
@@ -254,6 +265,7 @@ impl Session {
             stream: self.intent.stream,
             failure: match self.phase {
                 Phase::Failed { cause, .. } => Some(cause),
+                Phase::Stuck { .. } => Some(FailureCause::CloseTimeout),
                 _ => self.last_cause,
             },
             failures: self.failures,

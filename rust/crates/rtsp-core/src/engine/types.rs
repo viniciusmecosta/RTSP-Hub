@@ -11,12 +11,15 @@ pub const MAX_EVENTS: usize = 64;
 pub const MAX_SLOTS: usize = 256;
 pub const DEFAULT_FIRST_FRAME_TIMEOUT: Millis = Millis::new(8_000);
 pub const DEFAULT_OPEN_TIMEOUT: Millis = Millis::new(8_000);
+pub const DEFAULT_CLOSE_TIMEOUT: Millis = Millis::new(10_000);
+pub const MAX_STUCK: usize = 64;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct EngineConfig {
     pub epoch: u64,
     pub first_frame_timeout: Millis,
     pub open_timeout: Millis,
+    pub close_timeout: Millis,
     pub retry_enabled: bool,
     pub live_tuning: bool,
     pub sized_textures: bool,
@@ -29,6 +32,7 @@ impl EngineConfig {
             epoch,
             first_frame_timeout: DEFAULT_FIRST_FRAME_TIMEOUT,
             open_timeout: DEFAULT_OPEN_TIMEOUT,
+            close_timeout: DEFAULT_CLOSE_TIMEOUT,
             retry_enabled: true,
             live_tuning: false,
             sized_textures: false,
@@ -172,6 +176,7 @@ pub enum Effect {
 pub struct EngineState {
     pub sessions: Vec<SessionView>,
     pub pending_opens: u32,
+    pub recovery: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -189,6 +194,8 @@ pub struct EngineStats {
     pub coordinator_queued: usize,
     pub coordinator_active: usize,
     pub pending_opens: u32,
+    pub stuck: usize,
+    pub recovery: bool,
     pub opens: u64,
     pub closes: u64,
     pub ignored_events: u64,
