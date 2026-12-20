@@ -792,6 +792,40 @@ void main() {
       });
     });
 
+    test(
+      'legacy updates priority when an already queued camera gains focus',
+      () {
+        fakeAsync((async) {
+          final behaviors = {
+            for (var i = 1; i <= 4; i++)
+              'cam-$i': _CameraBehavior('cam-$i', hasSub: false)
+                ..autoFrame = false,
+          };
+          final log = _FleetLog();
+          final controller = MonitorController(
+            flags: const EngineFlags(engine: EngineMode.legacy),
+            clock: () => async.elapsed.inMilliseconds,
+            fallbackLatch: EngineFallbackLatch(),
+            playerFactory: _UriAwarePlayerFactory(behaviors, log),
+            legacyConnectionSpacing: Duration.zero,
+          );
+          controller.syncLayout(_intent(behaviors, resourceMode: 'light'));
+          async.elapse(const Duration(seconds: 1));
+          expect(controller.connectionCoordinator.queuedOpens, 2);
+          controller.syncLayout(
+            _intent(behaviors, resourceMode: 'light', focusedCameraId: 'cam-4'),
+          );
+          async.elapse(const Duration(seconds: 1));
+          log.deferredPlayers.first.firstFrame.complete();
+          async.elapse(const Duration(milliseconds: 300));
+          final order = log.openedUris.keys.toList();
+          controller.dispose();
+          async.elapse(const Duration(seconds: 20));
+          expect(order, ['cam-1', 'cam-2', 'cam-4']);
+        });
+      },
+    );
+
     test('legacy cap holds the slot until the first frame or failure', () {
       fakeAsync((async) {
         final behaviors = {

@@ -152,7 +152,7 @@ class RtspConnectionCoordinator {
 class RtspConnectionTicket {
   RtspConnectionTicket._(this._coordinator, this.priority, [this._timeout]);
   final RtspConnectionCoordinator _coordinator;
-  final int priority;
+  int priority;
   final Duration? _timeout;
   final _result = Completer<RtspConnectionLease?>();
   Future<RtspConnectionLease?> get ready => _result.future;

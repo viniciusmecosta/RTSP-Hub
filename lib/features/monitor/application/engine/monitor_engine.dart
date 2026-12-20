@@ -47,6 +47,7 @@ abstract class MonitorEngine {
   Future<void> setBackground(bool background);
   Future<void> refreshDiagnostics();
   void updateRenderBox(Size physicalSize);
+  void updateConnectionPriority(int priority) {}
   Future<void> start();
   Future<void> pause();
   Future<void> disposeSession();
@@ -69,7 +70,7 @@ class LegacyMonitorEngine extends MonitorEngine {
   final Duration firstFrameTimeout;
   final bool retryEnabled;
   final RtspConnectionCoordinator? connectionCoordinator;
-  final int connectionPriority;
+  int connectionPriority;
 
   RtspConnectionTicket? _connectionTicket;
   PlaybackAdapter? _playback;
@@ -382,6 +383,12 @@ class LegacyMonitorEngine extends MonitorEngine {
   }
 
   static final bool _sizedTextures = EngineFlags.current.sizesTextures;
+
+  @override
+  void updateConnectionPriority(int priority) {
+    connectionPriority = priority;
+    _connectionTicket?.priority = priority;
+  }
 
   @override
   void updateRenderBox(Size physicalSize) {

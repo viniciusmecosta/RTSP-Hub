@@ -150,6 +150,8 @@ class RtspSession extends ChangeNotifier {
   Future<void> refreshDiagnostics() => _engine.refreshDiagnostics();
   void updateRenderBox(Size physicalSize) =>
       _engine.updateRenderBox(physicalSize);
+  void updateConnectionPriority(int priority) =>
+      _engine.updateConnectionPriority(priority);
   Future<Uint8List?> screenshot() =>
       _engine.playback?.screenshot() ?? Future.value();
   Future<void> start() => _engine.start();

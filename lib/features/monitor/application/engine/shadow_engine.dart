@@ -99,6 +99,10 @@ final class ShadowMonitorEngine implements MonitorEngine {
   }
 
   @override
+  void updateConnectionPriority(int priority) =>
+      _legacy.updateConnectionPriority(priority);
+
+  @override
   void updateRenderBox(Size physicalSize) {
     if (!_released &&
         _link.sizedTextures &&

@@ -1688,6 +1688,7 @@ final class MonitorController {
         meta.defaultPort == resolved.defaultPort &&
         meta.bufferMs == intent.bufferMs &&
         meta.useMainStream == mainStream) {
+      existing.updateConnectionPriority(intent.focusedCameraId == id ? 10 : 0);
       if (_largestVisibleBoxForCamera(id) case final box?) {
         existing.updateRenderBox(box);
       }
