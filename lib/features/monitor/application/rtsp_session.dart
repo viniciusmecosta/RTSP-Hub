@@ -17,6 +17,7 @@ import '../domain/rtsp_render_size.dart';
 import '../domain/rtsp_stream_uri.dart';
 import '../domain/rtsp_playback_health.dart';
 import 'diagnostics/session_metrics.dart';
+import 'engine/legacy_player_factory.dart';
 import 'rtsp_connection_coordinator.dart';
 import 'rtsp_decode_budget.dart';
 
@@ -40,6 +41,7 @@ class RtspSession extends ChangeNotifier {
     this.retryEnabled = true,
     this.connectionCoordinator,
     this.connectionPriority = 0,
+    this.playerFactory = const LegacyPlayerFactory(),
   });
 
   static const _protocolWhitelist = [
@@ -76,6 +78,7 @@ class RtspSession extends ChangeNotifier {
   final bool retryEnabled;
   final RtspConnectionCoordinator? connectionCoordinator;
   final int connectionPriority;
+  final LegacyPlayerFactory playerFactory;
   RtspConnectionTicket? _connectionTicket;
   final ValueNotifier<CameraPlaybackStatus> status = ValueNotifier(
     CameraPlaybackStatus.idle,
@@ -272,9 +275,8 @@ class RtspSession extends ChangeNotifier {
       }
       _metrics.admitted(generation);
       started.start();
-      MediaKit.ensureInitialized();
-      final player = Player(
-        configuration: PlayerConfiguration(
+      final player = playerFactory.createPlayer(
+        PlayerConfiguration(
           bufferSize: RtspBufferPolicy.bytesFor(
             targetMilliseconds: bufferMs,
             mainStream: useMainStream,
@@ -311,9 +313,9 @@ class RtspSession extends ChangeNotifier {
         await _closePlayer(player);
         return;
       }
-      _videoController = VideoController(
+      _videoController = playerFactory.createController(
         player,
-        configuration: VideoControllerConfiguration(
+        VideoControllerConfiguration(
           enableHardwareAcceleration: !_softwareVideo,
           hwdec: _hwdecOverride,
         ),
