@@ -3222,7 +3222,7 @@ void main() {
     });
 
     test('standalone RtspSession for previews and probes stays legacy without second owner', () async {
-      expect(EngineFlags.current.engine, EngineMode.rust);
+      expect(const EngineFlags().engine, EngineMode.rust);
       final behaviors = {'preview-1': _CameraBehavior('preview-1')};
       final log = _FleetLog();
       final session = RtspSession(
@@ -3741,7 +3741,6 @@ void main() {
     testWidgets(
       'MonitorPage uses legacy mode for custom sessionFactory when engineFlags is omitted even with Rust bridge available',
       (tester) async {
-        expect(EngineFlags.current.engine, EngineMode.rust);
         expect(const EngineFlags().engine, EngineMode.rust);
 
         final behavior = _CameraBehavior('cam-1');

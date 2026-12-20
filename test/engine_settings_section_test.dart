@@ -118,11 +118,16 @@ Widget _page(
   AppStore store, {
   required _FakeSource source,
   required EngineRecovery recovery,
+  EngineFlags? flags,
 }) => AppScope(
   store: store,
   child: MaterialApp(
     home: Scaffold(
-      body: SettingsPage(engineDiagnostics: source, engineRecovery: recovery),
+      body: SettingsPage(
+        engineDiagnostics: source,
+        engineRecovery: recovery,
+        engineFlags: flags,
+      ),
     ),
   ),
 );
@@ -620,7 +625,14 @@ void main() {
       final store = await _store(true);
       addTearDown(store.dispose);
       final source = _FakeSource();
-      await tester.pumpWidget(_page(store, source: source, recovery: recovery));
+      await tester.pumpWidget(
+        _page(
+          store,
+          source: source,
+          recovery: recovery,
+          flags: const EngineFlags(engine: EngineMode.rust),
+        ),
+      );
       await tester.pump();
       final tile = find.byType(EngineAdaptiveTile);
       await _scrollTo(tester, tile);
