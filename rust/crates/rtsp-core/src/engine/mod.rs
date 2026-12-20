@@ -296,13 +296,19 @@ impl Engine {
                     self.ignored += 1;
                     return;
                 }
-                if active
-                    && !self.active
-                    && !self.adaptive.prefers_sub_stream()
-                    && !self.adaptive_downgraded.is_empty()
-                {
-                    self.adaptive_downgraded
-                        .extend(self.by_source.keys().copied());
+                if active && !self.active && !self.adaptive.prefers_sub_stream() {
+                    self.prune_unrestorable_downgraded();
+                    if !self.adaptive_downgraded.is_empty() {
+                        let restorable: Vec<SourceId> = self
+                            .sessions
+                            .values()
+                            .filter(|session| {
+                                session.intent.referenced && session.can_restore_now()
+                            })
+                            .map(|session| session.source)
+                            .collect();
+                        self.adaptive_downgraded.extend(restorable);
+                    }
                 }
                 self.active = active;
                 self.adaptive.set_paused(!active, self.now);
@@ -1234,6 +1240,24 @@ impl Engine {
         self.next_restore_at
     }
 
+    fn source_can_restore(&self, source: SourceId) -> bool {
+        self.by_source
+            .get(&source)
+            .and_then(|id| self.sessions.get(id))
+            .is_some_and(|session| session.intent.referenced && session.can_restore_now())
+    }
+
+    fn prune_unrestorable_downgraded(&mut self) {
+        let by_source = &self.by_source;
+        let sessions = &self.sessions;
+        self.adaptive_downgraded.retain(|source| {
+            by_source
+                .get(source)
+                .and_then(|id| sessions.get(id))
+                .is_some_and(|session| session.intent.referenced && session.can_restore_now())
+        });
+    }
+
     fn advance_restore(&mut self, fx: &mut Vec<Effect>) {
         if !self.active || self.shutdown || self.adaptive.prefers_sub_stream() {
             return;
@@ -1248,6 +1272,7 @@ impl Engine {
                 return;
             }
             self.restoring_source = None;
+            self.prune_unrestorable_downgraded();
             if !self.adaptive_downgraded.is_empty() {
                 self.next_restore_at = later(self.now, RESTORE_SPACING);
             } else {
@@ -1263,26 +1288,41 @@ impl Engine {
         {
             return;
         }
-        let next = self
-            .adaptive_downgraded
-            .iter()
-            .copied()
-            .min_by_key(|source| {
-                let slot = self
-                    .by_source
-                    .get(source)
-                    .and_then(|id| self.sessions.get(id))
-                    .map_or(u16::MAX, |session| session.intent.first_slot);
-                (slot, *source)
-            });
-        let Some(source) = next else {
-            return;
-        };
-        self.adaptive_downgraded.remove(&source);
-        self.restoring_source = Some(source);
-        self.next_restore_at = None;
-        self.refresh_intents();
-        self.reconcile_all(fx);
+        loop {
+            let next = self
+                .adaptive_downgraded
+                .iter()
+                .copied()
+                .min_by_key(|source| {
+                    let slot = self
+                        .by_source
+                        .get(source)
+                        .and_then(|id| self.sessions.get(id))
+                        .map_or(u16::MAX, |session| session.intent.first_slot);
+                    (slot, *source)
+                });
+            let Some(source) = next else {
+                self.next_restore_at = None;
+                return;
+            };
+            self.adaptive_downgraded.remove(&source);
+            if !self.source_can_restore(source) {
+                continue;
+            }
+            self.restoring_source = Some(source);
+            self.next_restore_at = None;
+            self.refresh_intents();
+            self.reconcile_all(fx);
+            let started = self
+                .by_source
+                .get(&source)
+                .and_then(|id| self.sessions.get(id))
+                .is_some_and(Session::is_restoring_stream);
+            if started {
+                return;
+            }
+            self.restoring_source = None;
+        }
     }
 
     fn run_due(&mut self, pass: Pass, fx: &mut Vec<Effect>) {

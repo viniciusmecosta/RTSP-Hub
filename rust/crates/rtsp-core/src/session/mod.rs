@@ -251,6 +251,26 @@ impl Session {
         )
     }
 
+    pub fn can_restore_now(&self) -> bool {
+        match &self.phase {
+            Phase::Idle
+            | Phase::Queued { .. }
+            | Phase::Closing {
+                after: AfterClose::Reconcile,
+                ..
+            } => true,
+            Phase::Opening(opening) => opening.attempt.stream == StreamKind::Sub,
+            Phase::Live(live) => live.attempt.stream == StreamKind::Sub,
+            Phase::Waiting {
+                stream, revision, ..
+            }
+            | Phase::Failed {
+                stream, revision, ..
+            } => *stream != self.intent.stream || *revision != self.intent.revision,
+            Phase::Closing { .. } | Phase::Stuck { .. } => false,
+        }
+    }
+
     pub fn is_pending_open(&self) -> bool {
         matches!(&self.phase, Phase::Opening(opening) if !opening.opened)
     }

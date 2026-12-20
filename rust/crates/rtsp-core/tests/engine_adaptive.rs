@@ -2066,3 +2066,113 @@ fn late_nonref_applied_prevents_false_pressure_and_allows_default_on_unfocus() {
     }
     assert_eq!(h_after.state().adaptive.step, AdaptiveStep::None);
 }
+
+#[test]
+fn resume_skips_failed_first_slot_and_restores_healthy_peers() {
+    let mut h = loaded_sized_open_cap(15);
+    h.pump(83_000, |_| Reply::Live);
+    assert_eq!(h.state().adaptive.step, AdaptiveStep::PreferSubStream);
+    assert!((1..=3).all(|i| h.view(i).stream == StreamKind::Sub));
+
+    h.now(vec![Input::SetAdaptive { enabled: false }]);
+    h.pump(84_000, |cmd| {
+        if cmd.source == source(1) && cmd.stream == StreamKind::Main {
+            Reply::Fail(FailureKind::Authentication)
+        } else {
+            Reply::Live
+        }
+    });
+    assert_eq!(h.view(1).status, SessionStatus::Error);
+    assert_eq!(
+        h.view(1).failure,
+        Some(FailureCause::Reported(FailureKind::Authentication))
+    );
+    assert_eq!(h.view(1).stream, StreamKind::Main);
+    assert_eq!(h.view(2).stream, StreamKind::Sub);
+    assert_eq!(h.view(3).stream, StreamKind::Sub);
+
+    h.now(vec![Input::Lifecycle { active: false }]);
+    h.pump(85_000, |_| Reply::Live);
+    let start = h.log.len();
+    h.now(vec![Input::Lifecycle { active: true }]);
+    h.pump(95_000, |_| Reply::Live);
+
+    let opens_after_resume: Vec<(u64, u64, StreamKind)> = h.log[start..]
+        .iter()
+        .filter_map(|(t, e)| match e {
+            Effect::Open(cmd) => Some((*t, cmd.source.get(), cmd.stream)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        opens_after_resume,
+        vec![(85_000, 2, StreamKind::Main), (87_000, 3, StreamKind::Main)]
+    );
+    assert_eq!(h.view(1).status, SessionStatus::Error);
+    assert!(h.view(2).ready && h.view(2).stream == StreamKind::Main);
+    assert!(h.view(3).ready && h.view(3).stream == StreamKind::Main);
+}
+
+#[test]
+fn resume_skips_stuck_first_slot_and_restores_healthy_peers() {
+    for pause_while_restoring in [false, true] {
+        let mut h = loaded_sized_open_cap(15);
+        h.pump(83_000, |_| Reply::Live);
+        assert_eq!(h.state().adaptive.step, AdaptiveStep::PreferSubStream);
+
+        h.now(vec![Input::SetAdaptive { enabled: false }]);
+        if pause_while_restoring {
+            h.pump(83_500, |cmd| {
+                if cmd.source == source(1) && cmd.stream == StreamKind::Main {
+                    Reply::Silent
+                } else {
+                    Reply::Live
+                }
+            });
+            assert_eq!(h.view(1).status, SessionStatus::Connecting);
+        } else {
+            h.pump(84_000, |_| Reply::Live);
+            assert!(h.view(1).ready && h.view(1).stream == StreamKind::Main);
+        }
+        assert_eq!(h.view(2).stream, StreamKind::Sub);
+        assert_eq!(h.view(3).stream, StreamKind::Sub);
+
+        let s1 = h.view(1).session;
+        let closed = closes(&h.now(vec![Input::Lifecycle { active: false }]));
+        assert!(closed.iter().any(|target| target.session == s1));
+        let peer_closes: Vec<Input> = closed
+            .into_iter()
+            .filter(|target| target.session != s1)
+            .map(Input::Closed)
+            .collect();
+        h.now(peer_closes);
+        let stuck_at = h.now + DEFAULT_CLOSE_TIMEOUT.get() + 100;
+        h.advance_to(stuck_at);
+        assert_eq!(h.view(1).status, SessionStatus::Error);
+        assert_eq!(h.view(1).failure, Some(FailureCause::CloseTimeout));
+
+        let resume_at = h.now;
+        let start = h.log.len();
+        h.now(vec![Input::Lifecycle { active: true }]);
+        h.pump(resume_at + 10_000, |_| Reply::Live);
+
+        let opens_after_resume: Vec<(u64, u64, StreamKind)> = h.log[start..]
+            .iter()
+            .filter_map(|(t, e)| match e {
+                Effect::Open(cmd) => Some((*t, cmd.source.get(), cmd.stream)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            opens_after_resume,
+            vec![
+                (resume_at, 2, StreamKind::Main),
+                (resume_at + 2_000, 3, StreamKind::Main),
+            ]
+        );
+        assert_eq!(h.view(1).status, SessionStatus::Error);
+        assert_eq!(h.view(1).failure, Some(FailureCause::CloseTimeout));
+        assert!(h.view(2).ready && h.view(2).stream == StreamKind::Main);
+        assert!(h.view(3).ready && h.view(3).stream == StreamKind::Main);
+    }
+}
