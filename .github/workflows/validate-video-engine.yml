@@ -96,6 +96,7 @@ jobs:
         run: |
           test ! -e rust/target/release/librtsp_ffi.so
           mapfile -d '' -t tests < <(find test -type f -name '*_test.dart' \
+            ! -path test/engine_adaptive_test.dart \
             ! -path test/engine_bridge_native_test.dart \
             ! -path test/engine_parity_test.dart \
             ! -path test/engine_rust_integration_test.dart -print0 | sort -z)
@@ -132,7 +133,7 @@ jobs:
           export RTSP_HUB_TEST_LIBRARY="$PWD/rust/target/release/librtsp_ffi.so"
           test -f "$RTSP_HUB_TEST_LIBRARY"
           flutter test --no-pub --reporter expanded \
-            test/engine_bridge_native_test.dart test/engine_parity_test.dart test/engine_rust_integration_test.dart
+            test/engine_adaptive_test.dart test/engine_bridge_native_test.dart test/engine_parity_test.dart test/engine_rust_integration_test.dart
 
   linux-x64:
     needs: tooling
