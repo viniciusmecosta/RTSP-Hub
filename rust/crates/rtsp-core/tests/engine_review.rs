@@ -81,3 +81,17 @@ fn effects_superseded_by_close_in_the_same_batch_are_discarded() {
         "{fx:?}"
     );
 }
+
+#[test]
+fn review_health() {
+    let (mut h, _) = started_live(1);
+    for t in [5000, 10000, 15000, 20000, 25000] {
+        let Effect::ProbeHealth(p) = h.send(t, vec![Input::Tick])[0] else {
+            panic!()
+        };
+        let mut s = healthy(t);
+        s.signals.buffering = t == 5000 || t == 25000;
+        let fx = h.now(vec![Input::Sample(p, s)]);
+        assert!(h.view(1).ready, "{t} {fx:?} {:?}", h.view(1));
+    }
+}

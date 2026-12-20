@@ -672,12 +672,7 @@ impl Engine {
         if let Some(position) = sample.position_ms {
             live.health.position_changed(position, now);
         }
-        let signals = sample.signals;
-        let inspect = live.health.needs_probe(now)
-            || !signals.playing
-            || signals.buffering
-            || signals.end_of_stream;
-        let cause = if inspect && live.health.is_stalled(now, signals) {
+        let cause = if live.health.is_stalled(now, sample.signals) {
             Some(FailureCause::Stalled)
         } else if live_tuning && live.latency.should_resync(sample.buffered_seconds) {
             Some(FailureCause::LatencyResync)
