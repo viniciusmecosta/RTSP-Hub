@@ -448,7 +448,7 @@ class LegacyPlaybackAdapter implements PlaybackAdapter {
       debugPrint('Falha ao encerrar a reprodução RTSP.');
     }
     try {
-      await player.dispose().timeout(const Duration(milliseconds: 1800));
+      await player.dispose();
     } on Object {
       debugPrint('Falha ao liberar o player RTSP.');
     }

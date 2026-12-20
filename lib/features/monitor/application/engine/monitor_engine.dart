@@ -62,6 +62,7 @@ class LegacyMonitorEngine extends MonitorEngine {
     required this.retryEnabled,
     required this.connectionCoordinator,
     required this.connectionPriority,
+    this.closeTimeout = const Duration(seconds: 10),
   });
 
   final PlaybackAdapter Function() createPlayback;
@@ -71,6 +72,7 @@ class LegacyMonitorEngine extends MonitorEngine {
   final bool retryEnabled;
   final RtspConnectionCoordinator? connectionCoordinator;
   int connectionPriority;
+  final Duration closeTimeout;
 
   RtspConnectionTicket? _connectionTicket;
   PlaybackAdapter? _playback;
@@ -278,14 +280,14 @@ class LegacyMonitorEngine extends MonitorEngine {
       if (coordinator != null && coordinator.capsOpens) {
         final ticket = coordinator.requestOpen(
           priority: connectionPriority,
-          timeout: firstFrameTimeout * 2,
+          timeout: firstFrameTimeout * 2 + closeTimeout,
         );
         _connectionTicket = ticket;
         final openLease = await ticket.ready;
         if (identical(_connectionTicket, ticket)) _connectionTicket = null;
         if (openLease == null || generation != _generation || _disposed) {
-          await playback.close();
-          openLease?.release();
+          if (openLease != null) _openSlot = (playback, openLease);
+          await _closePlayback(playback);
           return;
         }
         _openSlot = (playback, openLease);
@@ -628,9 +630,11 @@ class LegacyMonitorEngine extends MonitorEngine {
     final previous = _closing;
     final closing = () async {
       if (previous != null) await previous;
+      final stuck = Timer(closeTimeout, () => _releaseOpenSlot(playback));
       try {
         await playback.close();
       } finally {
+        stuck.cancel();
         _releaseOpenSlot(playback);
       }
     }();

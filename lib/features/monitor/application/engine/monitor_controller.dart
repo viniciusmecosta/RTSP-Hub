@@ -1940,6 +1940,7 @@ final class MonitorController {
     retryEnabled: retryEnabled,
     connectionCoordinator: _connections,
     connectionPriority: connectionPriority,
+    closeTimeout: closeTimeout,
   );
 
   RtspSession _createLegacySession({

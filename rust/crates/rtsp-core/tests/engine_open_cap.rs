@@ -379,6 +379,34 @@ fn stranded_close_releases_the_slot() {
 }
 
 #[test]
+fn late_closed_releases_only_its_own_stuck_attempt() {
+    let mut config = EngineConfig::new(EPOCH);
+    config.open_cap = true;
+    let mut h = Harness::new(config);
+    h.send(
+        0,
+        vec![layout_with(
+            1,
+            settings(AdmissionProfile::Light),
+            (1..=4).map(slot).collect(),
+            None,
+        )],
+    );
+    let closing = closes(&h.advance_to(17_999));
+    assert_eq!(closing.len(), 2);
+    assert_eq!(h.engine.stats().opens_in_flight, 2);
+    assert_eq!(h.engine.stats().stuck, 0);
+    assert_eq!(open_for(&h.advance_to(18_000), 3).source, source(3));
+    assert_eq!(h.engine.stats().stuck, 1);
+    assert_eq!(open_for(&h.advance_to(18_300), 4).source, source(4));
+    assert_eq!(h.engine.stats().stuck, 2);
+    assert!(!h.engine.stats().recovery);
+    h.now(vec![Input::Closed(closing[0]), Input::Closed(closing[0])]);
+    assert_eq!(h.engine.stats().stuck, 1);
+    assert_eq!(h.engine.stats().opens_in_flight, 2);
+}
+
+#[test]
 fn pause_releases_slots_after_close_confirmation() {
     let mut h = capped(true);
     h.send(

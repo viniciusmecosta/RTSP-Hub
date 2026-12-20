@@ -498,6 +498,7 @@ class _DeferredCameraPlayer extends Fake implements Player {
   @override
   Future<void> dispose() async {
     if (_disposed) return;
+    if (_behavior?.holdOpen == true) await _behavior?.closeGate?.future;
     _disposed = true;
     _playing = false;
     if (_opened && _behavior != null) log.closed(_behavior!.id);
@@ -750,6 +751,51 @@ void main() {
           });
         },
       );
+    }
+
+    for (final mode in [EngineMode.rust, EngineMode.legacy]) {
+      test('${mode.name} hung stop and dispose before close deadline', () {
+        fakeAsync((async) {
+          final gate = Completer<void>();
+          final behaviors = {
+            for (var i = 1; i <= 4; i++)
+              'cam-$i': _CameraBehavior('cam-$i')
+                ..holdOpen = true
+                ..closeGate = gate,
+          };
+          final log = _FleetLog();
+          final controller = MonitorController(
+            flags: EngineFlags(engine: mode, openCap: true),
+            bridgeFactory: ({required clock, required latch}) =>
+                SyncEngineBridge(clock: clock),
+            clock: () => async.elapsed.inMilliseconds,
+            fallbackLatch: EngineFallbackLatch(),
+            playerFactory: _UriAwarePlayerFactory(behaviors, log),
+            legacyConnectionSpacing: Duration.zero,
+          );
+          controller.syncLayout(_intent(behaviors, resourceMode: 'light'));
+          async.elapse(const Duration(milliseconds: 12100));
+          final pending = log.deferredPlayers
+              .where((p) => p._opened && !p.isDisposed && p.behavior.holdOpen)
+              .length;
+          expect(log.openedUris.keys, hasLength(2));
+          async.elapse(const Duration(milliseconds: 6500));
+          final stuck = log.deferredPlayers
+              .where((p) => p._opened && !p.isDisposed)
+              .length;
+          final entered = log.openedUris.keys.toList();
+          final reopened = [
+            for (final id in ['cam-1', 'cam-2']) log.openedUris[id]!.length,
+          ];
+          gate.complete();
+          controller.dispose();
+          async.elapse(const Duration(seconds: 30));
+          expect(pending, 2);
+          expect(stuck, 4);
+          expect(entered, ['cam-1', 'cam-2', 'cam-3', 'cam-4']);
+          expect(reopened, [1, 1]);
+        });
+      });
     }
 
     test('legacy frees confirmed closes during layout replacement', () {
