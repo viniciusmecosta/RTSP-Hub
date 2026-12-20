@@ -57,4 +57,4 @@ inline bool SoftwareVideoOutputFits(VideoOutputSize size, size_t buffer_size) {
          buffer_size / static_cast<size_t>(size.height);
 }
 
-#endif  // VIDEO_OUTPUT_SIZE_H_
+#endif

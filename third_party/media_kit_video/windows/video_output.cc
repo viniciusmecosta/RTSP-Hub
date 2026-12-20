@@ -403,10 +403,10 @@ void VideoOutput::Resize(int64_t required_width, int64_t required_height) {
 }
 
 VideoOutputSize VideoOutput::GetVideoSize() {
-  // Fixed width & height.
+  // Fixed width.
   VideoOutputSize size{width_.value_or(0), height_.value_or(0)};
   if (!width_ || !height_) {
-    // Video resolution dependent width & height.
+    // Video resolution dependent width.
     mpv_node params{};
     auto status =
         mpv_get_property(handle_, "video-out-params", MPV_FORMAT_NODE, &params);
