@@ -210,3 +210,34 @@ fn recheck_due_equal_now_with_pause_in_batch() {
     assert!(opens(&fx).is_empty(), "{fx:?}");
     assert_eq!(h.engine.next_due(), None);
 }
+
+#[test]
+fn recheck_aging_defeats_focus_in_tv_burst() {
+    let mut h = Harness::standard();
+    let tv = settings(AdmissionProfile::Television);
+    let sources: Vec<u64> = (1..=16).collect();
+    let slots = |s: &[u64]| s.iter().copied().map(slot).collect::<Vec<_>>();
+    h.send(0, vec![layout_with(1, tv, slots(&sources), None)]);
+    h.advance_to(2_000);
+    let fx = h.send(2_400, vec![layout_with(2, tv, slots(&sources), Some(16))]);
+    let admitted: Vec<_> = opens(&fx).iter().map(|o| o.source).collect();
+    assert_eq!(
+        admitted,
+        vec![source(16)],
+        "focused queued camera not admitted next"
+    );
+}
+
+#[test]
+fn focus_still_leads_among_aged_requests() {
+    let mut h = Harness::standard();
+    let tv = settings(AdmissionProfile::Television);
+    let sources: Vec<u64> = (1..=4).collect();
+    let slots = |s: &[u64]| s.iter().copied().map(slot).collect::<Vec<_>>();
+    h.send(0, vec![layout_with(1, tv, slots(&sources), None)]);
+    let fx = h.send(5_000, vec![layout_with(2, tv, slots(&sources), Some(4))]);
+    assert_eq!(
+        opens(&fx).iter().map(|o| o.source).collect::<Vec<_>>(),
+        vec![source(4)]
+    );
+}

@@ -5,37 +5,36 @@ use crate::policy::{
 
 pub const HEALTH_INTERVAL: Millis = Millis::new(5_000);
 
-pub const AGING_LIMIT: Millis = Millis::new(2_000);
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum Tier {
-    Aged,
-    Focused,
-    Ordinary,
-}
+pub const MIN_AGING_LIMIT: Millis = Millis::new(2_000);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct PriorityKey {
-    tier: Tier,
+    fresh: bool,
+    unfocused: bool,
     requested_at: Millis,
     slot: u16,
 }
 
 impl PriorityKey {
-    pub fn new(focused: bool, requested_at: Millis, slot: u16, now: Millis) -> Self {
-        let tier = if now.saturating_elapsed_since(requested_at) >= AGING_LIMIT {
-            Tier::Aged
-        } else if focused {
-            Tier::Focused
-        } else {
-            Tier::Ordinary
-        };
+    pub fn new(
+        focused: bool,
+        requested_at: Millis,
+        slot: u16,
+        now: Millis,
+        aging_limit: Millis,
+    ) -> Self {
         Self {
-            tier,
+            fresh: now.saturating_elapsed_since(requested_at) < aging_limit,
+            unfocused: !focused,
             requested_at,
             slot,
         }
     }
+}
+
+pub(crate) fn aging_limit(spacing: Millis, visible_sources: usize) -> Millis {
+    let sources = u64::try_from(visible_sources).unwrap_or(u64::MAX);
+    Millis::new(spacing.get().saturating_mul(sources)).max(MIN_AGING_LIMIT)
 }
 
 #[derive(Debug, Clone)]
@@ -119,8 +118,12 @@ impl Admissions {
         self.coordinator.active_connections()
     }
 
+    pub fn spacing(&self) -> Millis {
+        CoordinatorConfig::for_profile(self.profile).spacing()
+    }
+
     fn ready_at(&self) -> Option<Millis> {
-        let spacing = CoordinatorConfig::for_profile(self.profile).spacing();
+        let spacing = self.spacing();
         self.last_dispatch.map(|last| last.saturating_add(spacing))
     }
 }

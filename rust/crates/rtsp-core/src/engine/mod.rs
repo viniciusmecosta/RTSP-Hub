@@ -17,7 +17,9 @@ use crate::policy::{
     AdmissionProfile, ApplyOutcome, DecodeBudget, DefaultStreamMode, LatencyGuard, PlaybackHealth,
     RenderSize, bytes_for, delay_for, upgrades_focused_stream, use_main_stream,
 };
-use crate::scheduler::{Admissions, HEALTH_INTERVAL, JitterSource, PriorityKey, earliest};
+use crate::scheduler::{
+    Admissions, HEALTH_INTERVAL, JitterSource, PriorityKey, aging_limit, earliest,
+};
 use crate::session::{
     AfterClose, Attempt, FailureCause, Intent, Live, OpId, Opening, Phase, Session, SourceId,
 };
@@ -491,6 +493,12 @@ impl Engine {
 
     fn best_queued(&self) -> Option<SessionId> {
         let now = self.now;
+        let visible = self
+            .sessions
+            .values()
+            .filter(|session| session.intent.referenced)
+            .count();
+        let limit = aging_limit(self.admissions.spacing(), visible);
         self.sessions
             .values()
             .filter_map(|session| match session.phase {
@@ -500,6 +508,7 @@ impl Engine {
                         requested_at,
                         session.intent.first_slot,
                         now,
+                        limit,
                     ),
                     session.id,
                 )),
