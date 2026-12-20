@@ -2,14 +2,14 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:rtsp_hub/features/monitor/application/engine/engine_flags.dart';
 
 void main() {
-  test('absent defines enable cell textures, latest queue and rust engine', () {
+  test('absent defines enable cell textures, latest queue, rust engine and adaptive', () {
     expect(
       EngineFlags.parse(),
       const EngineFlags(
         texture: TextureMode.cell,
         windowsQueue: WindowsQueueMode.latest,
         engine: EngineMode.rust,
-        adaptive: false,
+        adaptive: true,
         openCap: true,
         deferThumbnails: true,
       ),
@@ -28,6 +28,7 @@ void main() {
     }
     expect(EngineFlags.parse(adaptive: 'true').adaptive, isTrue);
     expect(EngineFlags.parse(adaptive: 'false').adaptive, isFalse);
+    expect(EngineFlags.parse(adaptive: 'nao').adaptive, isTrue);
     expect(EngineFlags.parse(openCap: 'false').openCap, isFalse);
     expect(EngineFlags.parse(openCap: ' TRUE ').openCap, isTrue);
     expect(EngineFlags.parse(openCap: 'nao').openCap, isTrue);

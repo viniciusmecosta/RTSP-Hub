@@ -80,6 +80,8 @@ class _MonitorPageState extends State<MonitorPage> with WidgetsBindingObserver {
   static const _thumbnailDelay = Duration(milliseconds: 600);
   final Set<String> _snapshotAttempts = {};
   late final bool _deferThumbnails;
+  late final bool _adaptiveConfigured;
+  bool _adaptiveDeferThumbnails = false;
   final Map<String, (RtspSession, VoidCallback)> _thumbnailWatchers = {};
   final Map<String, RtspSession> _readyThumbnails = {};
   final Set<String> _capturedThumbnails = {};
@@ -127,7 +129,9 @@ class _MonitorPageState extends State<MonitorPage> with WidgetsBindingObserver {
                 deferThumbnails: EngineFlags.current.deferThumbnails,
               )
             : null);
-    _deferThumbnails = (flags ?? EngineFlags.current).deferThumbnails;
+    final effectiveFlags = flags ?? EngineFlags.current;
+    _deferThumbnails = effectiveFlags.deferThumbnails;
+    _adaptiveConfigured = effectiveFlags.adaptive;
     _controller = MonitorController(
       flags: flags,
       bridgeFactory: widget.bridgeFactory,
@@ -164,6 +168,7 @@ class _MonitorPageState extends State<MonitorPage> with WidgetsBindingObserver {
       peek: _metricsSample,
       refresh: _controller.refreshDiagnostics,
     );
+    _controller.diagnostics.addListener(_onControllerDiagnostics);
     WidgetsBinding.instance.addObserver(this);
     _lastInteraction = widget.now();
     _controlsVisible.addListener(_syncSystemUiMode);
@@ -190,6 +195,20 @@ class _MonitorPageState extends State<MonitorPage> with WidgetsBindingObserver {
           ? 'software'
           : null,
     );
+  }
+
+  void _onControllerDiagnostics() {
+    if (!mounted) return;
+    final defers = _controller.diagnostics.value.defersThumbnails;
+    if (defers != _adaptiveDeferThumbnails) {
+      _adaptiveDeferThumbnails = defers;
+      if (defers) {
+        _cancelThumbnails();
+      } else {
+        _bindPendingSnapshots();
+      }
+    }
+    if (!_inDependencies) setState(() {});
   }
 
   void _onSessionsChanged() {
@@ -283,6 +302,7 @@ class _MonitorPageState extends State<MonitorPage> with WidgetsBindingObserver {
     _diagnosticTick.dispose();
     _controlsVisible.dispose();
     _toolbarFocus.dispose();
+    _controller.diagnostics.removeListener(_onControllerDiagnostics);
     unawaited(_controller.dispose());
     _metrics.dispose();
     super.dispose();
@@ -392,7 +412,8 @@ class _MonitorPageState extends State<MonitorPage> with WidgetsBindingObserver {
   }
 
   void _captureFirstSnapshot(CameraDevice camera, RtspSession session) {
-    if (camera.thumbnailCapturedAt != null ||
+    if (_adaptiveDeferThumbnails ||
+        camera.thumbnailCapturedAt != null ||
         !_snapshotAttempts.add(camera.id)) {
       return;
     }
@@ -400,16 +421,23 @@ class _MonitorPageState extends State<MonitorPage> with WidgetsBindingObserver {
     listener = () {
       if (!session.firstFrameRendered.value) return;
       session.firstFrameRendered.removeListener(listener);
+      if (_adaptiveDeferThumbnails) {
+        _snapshotAttempts.remove(camera.id);
+        return;
+      }
       unawaited(_saveSnapshot(camera.id, session));
     };
     session.firstFrameRendered.addListener(listener);
+    if (session.firstFrameRendered.value) listener();
   }
 
   Future<void> _saveSnapshot(String cameraId, RtspSession session) async {
     final store = AppScope.of(context);
     try {
       await Future<void>.delayed(const Duration(milliseconds: 600));
-      if (!mounted || _controller.sessionFor(cameraId) != session) {
+      if (!mounted ||
+          _adaptiveDeferThumbnails ||
+          _controller.sessionFor(cameraId) != session) {
         _snapshotAttempts.remove(cameraId);
         return;
       }
@@ -498,7 +526,12 @@ class _MonitorPageState extends State<MonitorPage> with WidgetsBindingObserver {
 
   void _settleThumbnails() {
     _cancelThumbnails();
-    if (!mounted || !_appActive || _readyThumbnails.isEmpty) return;
+    if (!mounted ||
+        !_appActive ||
+        _adaptiveDeferThumbnails ||
+        _readyThumbnails.isEmpty) {
+      return;
+    }
     _thumbnailTimer = Timer(_thumbnailDelay, _captureNextThumbnail);
   }
 
@@ -511,13 +544,19 @@ class _MonitorPageState extends State<MonitorPage> with WidgetsBindingObserver {
   bool _thumbnailCurrent(String id, RtspSession session, int generation) =>
       mounted &&
       _appActive &&
+      !_adaptiveDeferThumbnails &&
       generation == _thumbnailGeneration &&
       identical(_controller.sessionFor(id), session) &&
       session.firstFrameRendered.value;
 
   void _captureNextThumbnail() {
     _thumbnailTimer = null;
-    if (!mounted || _capturingThumbnail || !_appActive) return;
+    if (!mounted ||
+        _capturingThumbnail ||
+        !_appActive ||
+        _adaptiveDeferThumbnails) {
+      return;
+    }
     _readyThumbnails.removeWhere(
       (id, session) =>
           !identical(_controller.sessionFor(id), session) ||
@@ -945,6 +984,8 @@ class _MonitorPageState extends State<MonitorPage> with WidgetsBindingObserver {
                     '${store.activeLayout.name} · cache ${store.config.bufferMs} · ${store.config.resourceMode}',
                     style: const TextStyle(color: Colors.white70, fontSize: 12),
                   ),
+                  if (_controller.isRustActive && _adaptiveConfigured)
+                    _diagnosticAdaptive(),
                   const Divider(color: Color(0xFF344153)),
                   for (var index = 0; index < slots.length; index++)
                     if (slots[index] case final String id)
@@ -957,6 +998,44 @@ class _MonitorPageState extends State<MonitorPage> with WidgetsBindingObserver {
       ),
     );
   }
+
+  Widget _diagnosticAdaptive() =>
+      ValueListenableBuilder<MonitorEngineDiagnostics>(
+        valueListenable: _controller.diagnostics,
+        builder: (context, diag, _) {
+          final details = <String>[
+            if (!diag.adaptiveEnabled)
+              'Desligada pelo operador'
+            else ...[
+              EngineAdaptiveLabels.stepLabel(diag.adaptiveStep),
+              if (diag.adaptiveActive)
+                EngineAdaptiveLabels.reasonLabel(diag.adaptiveReason),
+              if (diag.suggestedPageSize case final suggested?)
+                'Sugestão: $suggested câmeras por página',
+            ],
+          ].join(' · ');
+          return Padding(
+            padding: const EdgeInsets.only(top: 6),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    'Adaptação · $details',
+                    key: const ValueKey('monitor-adaptive-status'),
+                    style: const TextStyle(color: Colors.white70, fontSize: 11),
+                  ),
+                ),
+                TextButton(
+                  key: const ValueKey('monitor-adaptive-toggle'),
+                  onPressed: () =>
+                      _controller.setAdaptiveEnabled(!diag.adaptiveEnabled),
+                  child: Text(diag.adaptiveEnabled ? 'Desligar' : 'Ativar'),
+                ),
+              ],
+            ),
+          );
+        },
+      );
 
   Widget _diagnosticCamera(AppStore store, String id, int index) {
     final camera = store.cameras.where((item) => item.id == id).firstOrNull;
@@ -1389,6 +1468,8 @@ class _MonitorPageState extends State<MonitorPage> with WidgetsBindingObserver {
                   setState(() => _showDiagnostics = !_showDiagnostics);
                   _syncDiagnosticRefresh();
                   _revealControls();
+                } else if (value == 'adaptive') {
+                  _controller.setAdaptiveEnabled(!_controller.adaptiveEnabled);
                 } else if (value == 'fullscreen') {
                   unawaited(_toggleWindowFullscreen());
                 } else if (value == 'hide') {
@@ -1425,6 +1506,15 @@ class _MonitorPageState extends State<MonitorPage> with WidgetsBindingObserver {
                       _showDiagnostics
                           ? 'Fechar diagnósticos'
                           : 'Diagnósticos das câmeras',
+                    ),
+                  ),
+                if (_controller.isRustActive && _adaptiveConfigured)
+                  PopupMenuItem(
+                    value: 'adaptive',
+                    child: Text(
+                      _controller.adaptiveEnabled
+                          ? 'Desligar adaptação automática'
+                          : 'Ativar adaptação automática',
                     ),
                   ),
                 if (desktop)

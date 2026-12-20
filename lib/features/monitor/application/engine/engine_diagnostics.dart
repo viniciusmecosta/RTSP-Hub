@@ -16,6 +16,10 @@ final class MonitorEngineDiagnostics {
     this.fallbackStatus,
     this.epoch = 0,
     this.recovery = false,
+    this.adaptiveEnabled = false,
+    this.adaptiveStep = EngineAdaptiveStep.none,
+    this.adaptiveReason = EngineAdaptiveReason.none,
+    this.suggestedPageSize,
   });
 
   final EngineMode requestedMode;
@@ -24,9 +28,27 @@ final class MonitorEngineDiagnostics {
   final EngineStatus? fallbackStatus;
   final int epoch;
   final bool recovery;
+  final bool adaptiveEnabled;
+  final EngineAdaptiveStep adaptiveStep;
+  final EngineAdaptiveReason adaptiveReason;
+  final int? suggestedPageSize;
 
   bool get fellBack =>
       requestedMode == EngineMode.rust && effectiveMode == EngineMode.legacy;
+
+  bool get adaptiveActive => adaptiveStep != EngineAdaptiveStep.none;
+
+  bool get defersThumbnails =>
+      adaptiveStep.index >= EngineAdaptiveStep.deferAndSpace.index;
+
+  bool get reducesHiddenSurfaces =>
+      adaptiveStep.index >= EngineAdaptiveStep.reduceHidden.index;
+
+  bool get prefersSubStream =>
+      adaptiveStep.index >= EngineAdaptiveStep.preferSubStream.index;
+
+  bool get suggestsSmallerPage =>
+      adaptiveStep == EngineAdaptiveStep.suggestSmallerPage;
 
   MonitorEngineDiagnostics copyWith({
     EngineMode? requestedMode,
@@ -35,6 +57,11 @@ final class MonitorEngineDiagnostics {
     EngineStatus? fallbackStatus,
     int? epoch,
     bool? recovery,
+    bool? adaptiveEnabled,
+    EngineAdaptiveStep? adaptiveStep,
+    EngineAdaptiveReason? adaptiveReason,
+    int? suggestedPageSize,
+    bool clearSuggestedPageSize = false,
   }) => MonitorEngineDiagnostics(
     requestedMode: requestedMode ?? this.requestedMode,
     effectiveMode: effectiveMode ?? this.effectiveMode,
@@ -42,6 +69,12 @@ final class MonitorEngineDiagnostics {
     fallbackStatus: fallbackStatus ?? this.fallbackStatus,
     epoch: epoch ?? this.epoch,
     recovery: recovery ?? this.recovery,
+    adaptiveEnabled: adaptiveEnabled ?? this.adaptiveEnabled,
+    adaptiveStep: adaptiveStep ?? this.adaptiveStep,
+    adaptiveReason: adaptiveReason ?? this.adaptiveReason,
+    suggestedPageSize: clearSuggestedPageSize
+        ? null
+        : (suggestedPageSize ?? this.suggestedPageSize),
   );
 
   Map<String, Object?> toJson() => {
@@ -51,6 +84,10 @@ final class MonitorEngineDiagnostics {
     'fallback_status': fallbackStatus?.name,
     'epoch': epoch,
     'recovery': recovery,
+    'adaptive_enabled': adaptiveEnabled,
+    'adaptive_step': adaptiveStep.wire,
+    'adaptive_reason': adaptiveReason.wire,
+    'suggested_page_size': suggestedPageSize,
   };
 
   @override
@@ -61,7 +98,11 @@ final class MonitorEngineDiagnostics {
       other.fallbackReason == fallbackReason &&
       other.fallbackStatus == fallbackStatus &&
       other.epoch == epoch &&
-      other.recovery == recovery;
+      other.recovery == recovery &&
+      other.adaptiveEnabled == adaptiveEnabled &&
+      other.adaptiveStep == adaptiveStep &&
+      other.adaptiveReason == adaptiveReason &&
+      other.suggestedPageSize == suggestedPageSize;
 
   @override
   int get hashCode => Object.hash(
@@ -71,10 +112,37 @@ final class MonitorEngineDiagnostics {
     fallbackStatus,
     epoch,
     recovery,
+    adaptiveEnabled,
+    adaptiveStep,
+    adaptiveReason,
+    suggestedPageSize,
   );
 
   @override
   String toString() => 'MonitorEngineDiagnostics(${toJson()})';
+}
+
+abstract final class EngineAdaptiveLabels {
+  static String stepLabel(EngineAdaptiveStep step) => switch (step) {
+    EngineAdaptiveStep.none => 'Normal',
+    EngineAdaptiveStep.deferAndSpace =>
+      'Degrau 1 · Miniaturas adiadas e aberturas espaçadas',
+    EngineAdaptiveStep.reduceHidden =>
+      'Degrau 2 · Superfícies ocultas reduzidas',
+    EngineAdaptiveStep.preferSubStream =>
+      'Degrau 3 · Subfluxo preferido na grade automática',
+    EngineAdaptiveStep.suggestSmallerPage =>
+      'Degrau 4 · Menos câmeras por página sugerido',
+  };
+
+  static String reasonLabel(EngineAdaptiveReason reason) => switch (reason) {
+    EngineAdaptiveReason.none => 'Sem pressão observada',
+    EngineAdaptiveReason.frameDrops => 'Perdas de quadros acima de 3%',
+    EngineAdaptiveReason.renderQueue =>
+      'Fila de renderização acima de 2 intervalos',
+    EngineAdaptiveReason.frameDropsAndRenderQueue =>
+      'Perdas de quadros e fila de renderização elevadas',
+  };
 }
 
 abstract final class EngineFailureMapper {

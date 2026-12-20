@@ -231,11 +231,13 @@ final class MonitorController {
           _effectiveMode = EngineMode.rust;
         }
     }
+    _adaptiveEnabled = _flags.adaptive;
     final initial = MonitorEngineDiagnostics(
       requestedMode: requested,
       effectiveMode: _effectiveMode,
       fallbackReason: _fallbackReason,
       epoch: _epoch,
+      adaptiveEnabled: _effectiveMode == EngineMode.rust && _adaptiveEnabled,
     );
     _diagnostics = ValueNotifier(initial);
     lastDiagnostics.value = initial;
@@ -268,6 +270,8 @@ final class MonitorController {
   EngineFallbackReason? _fallbackReason;
   EngineStatus? _fallbackStatus;
   bool _recovery = false;
+  bool _adaptiveEnabled = false;
+  EngineAdaptiveState _adaptiveState = EngineAdaptiveState.disabled;
   int _epoch = 0;
   bool _fallenBack = false;
   bool _disposed = false;
@@ -308,6 +312,15 @@ final class MonitorController {
   EngineMode get effectiveMode => _effectiveMode;
   EngineFallbackReason? get fallbackReason => _fallbackReason;
   bool get isRustActive => _effectiveMode == EngineMode.rust && !_fallenBack;
+  bool get adaptiveEnabled => isRustActive && _adaptiveEnabled;
+  EngineAdaptiveStep get adaptiveStep =>
+      adaptiveEnabled ? _adaptiveState.step : EngineAdaptiveStep.none;
+  EngineAdaptiveReason get adaptiveReason =>
+      adaptiveEnabled ? _adaptiveState.reason : EngineAdaptiveReason.none;
+  int? get suggestedPageSize =>
+      adaptiveEnabled ? _adaptiveState.suggestedPageSize : null;
+  bool get defersThumbnails =>
+      adaptiveStep.index >= EngineAdaptiveStep.deferAndSpace.index;
   Map<String, RtspSession> get sessions => Map.unmodifiable(_sessions);
   RtspSession? sessionFor(String cameraId) => _sessions[cameraId];
   ShadowMonitor? get shadowMonitor => _shadowMonitors?.monitorOf(_connections);
@@ -437,6 +450,55 @@ final class MonitorController {
     );
   }
 
+  void setAdaptiveEnabled(bool enabled) {
+    if (_disposed || _adaptiveEnabled == enabled) return;
+    _adaptiveEnabled = enabled;
+    if (!enabled) {
+      _adaptiveState = EngineAdaptiveState.disabled;
+      for (final attempt in _attempts.values) {
+        attempt.resetDropTracking();
+      }
+    }
+    if (isRustActive && _bridge != null) {
+      _submit(SetAdaptiveEvent(enabled: enabled));
+    }
+    _publishDiagnostics();
+  }
+
+  void reportAdaptiveMetrics({
+    String? cameraId,
+    int? droppedFrames,
+    int? totalFrames,
+    bool intentionalDrops = false,
+    int? renderQueueP95Us,
+    int? frameIntervalUs,
+    bool networkIssue = false,
+  }) {
+    if (_disposed || !_adaptiveEnabled || !isRustActive || _bridge == null) {
+      return;
+    }
+    EngineId? session;
+    EngineId? generation;
+    if (cameraId != null) {
+      final attempt = _activeAttemptForCamera(cameraId);
+      if (attempt == null || !attempt.ready) return;
+      session = attempt.openTarget.session;
+      generation = attempt.openTarget.generation;
+    }
+    _submit(
+      MetricsEvent(
+        session: session,
+        generation: generation,
+        droppedFrames: droppedFrames,
+        totalFrames: totalFrames,
+        intentionalDrops: intentionalDrops,
+        renderQueueP95Us: renderQueueP95Us,
+        frameIntervalUs: frameIntervalUs,
+        networkIssue: networkIssue,
+      ),
+    );
+  }
+
   Future<void> dispose() => _disposing ??= _dispose();
 
   Future<void> _dispose() async {
@@ -510,6 +572,7 @@ final class MonitorController {
       liveTuning: intent.liveTuning,
       sizedTextures: _sizedTextures,
       openCap: _flags.openCap,
+      adaptive: _adaptiveEnabled,
       jitterSeed: EngineId.of(_jitterSeed),
     );
     unawaited(
@@ -1123,7 +1186,7 @@ final class MonitorController {
     final attempt = _attempts[key];
     final playback = attempt?.playback;
     if (attempt == null || attempt.closed || playback == null) return;
-    final background = effect.skipFrame == EngineSkipFrame.nonRef;
+    final background = effect.skipFrame != EngineSkipFrame.normal;
     _sourcesById[attempt.source]?.lastBackground = background;
     final engine = _rustEngines[attempt.cameraId];
     if (engine != null && !engine.disposed) {
@@ -1236,12 +1299,61 @@ final class MonitorController {
         bufferedMs: bufferedMs,
       ),
     );
+    if (_adaptiveEnabled && playback.supportsDiagnostics) {
+      await _collectAdaptiveSessionMetrics(attempt, playback, isCurrent);
+    }
+  }
+
+  Future<void> _collectAdaptiveSessionMetrics(
+    _RustAttempt attempt,
+    PlaybackAdapter playback,
+    bool Function() isCurrent,
+  ) async {
+    if (!_adaptiveEnabled || !isCurrent()) return;
+    final PlaybackMetrics metrics;
+    try {
+      metrics = await playback.probeMetrics();
+    } on Object {
+      return;
+    }
+    if (!_adaptiveEnabled || !isCurrent()) return;
+    final sample = attempt.recordDropMetrics(
+      nowMs: _clock(),
+      decodeDrops: metrics.decodeDrops,
+      renderDrops: metrics.renderDrops,
+      nominalFps: playback.currentFramesPerSecond,
+    );
+    if (sample == null) return;
+    final background = _sourcesById[attempt.source]?.lastBackground ?? false;
+    final networkIssue =
+        playback.buffering || !playback.playing || playback.completed;
+    _submit(
+      MetricsEvent(
+        session: attempt.openTarget.session,
+        generation: attempt.openTarget.generation,
+        droppedFrames: sample.droppedFrames,
+        totalFrames: sample.totalFrames,
+        intentionalDrops: background,
+        networkIssue: networkIssue,
+      ),
+    );
   }
 
   void _handlePublishState(int epoch, PublishStateEffect state) {
     if (_disposed || _fallenBack || epoch != _epoch) return;
+    var diagChanged = false;
     if (_recovery != state.recovery) {
       _recovery = state.recovery;
+      diagChanged = true;
+    }
+    final nextAdaptive = _adaptiveEnabled
+        ? state.adaptive
+        : EngineAdaptiveState.disabled;
+    if (_adaptiveState != nextAdaptive) {
+      _adaptiveState = nextAdaptive;
+      diagChanged = true;
+    }
+    if (diagChanged) {
       _publishDiagnostics();
     }
     final nowMs = _clock();
@@ -1319,6 +1431,7 @@ final class MonitorController {
     _fallbackStatus = failure.status;
     _effectiveMode = EngineMode.legacy;
     _recovery = false;
+    _adaptiveState = EngineAdaptiveState.disabled;
     ++_epoch;
     _publishDiagnostics();
 
@@ -1888,6 +2001,7 @@ final class MonitorController {
   }
 
   void _publishDiagnostics() {
+    final activeAdaptive = isRustActive && _adaptiveEnabled;
     final snapshot = MonitorEngineDiagnostics(
       requestedMode: _flags.engine,
       effectiveMode: _effectiveMode,
@@ -1895,6 +2009,16 @@ final class MonitorController {
       fallbackStatus: _fallbackStatus,
       epoch: _epoch,
       recovery: _recovery,
+      adaptiveEnabled: activeAdaptive,
+      adaptiveStep: activeAdaptive
+          ? _adaptiveState.step
+          : EngineAdaptiveStep.none,
+      adaptiveReason: activeAdaptive
+          ? _adaptiveState.reason
+          : EngineAdaptiveReason.none,
+      suggestedPageSize: activeAdaptive
+          ? _adaptiveState.suggestedPageSize
+          : null,
     );
     if (_diagnostics.value == snapshot) return;
     _diagnostics.value = snapshot;
@@ -2038,6 +2162,51 @@ final class _RustAttempt {
   RtspRenderSize? _pendingTextureSize;
   bool _hasPendingTextureSize = false;
   bool _applyingTextureSize = false;
+  int? _lastMetricsAtMs;
+  int? _lastDecodeDrops;
+  int? _lastRenderDrops;
+
+  void resetDropTracking() {
+    _lastMetricsAtMs = null;
+    _lastDecodeDrops = null;
+    _lastRenderDrops = null;
+  }
+
+  ({int droppedFrames, int totalFrames})? recordDropMetrics({
+    required int nowMs,
+    required MetricValue<int> decodeDrops,
+    required MetricValue<int> renderDrops,
+    required double? nominalFps,
+  }) {
+    int? delta(MetricValue<int> current, int? previous) => switch (current) {
+      MetricKnown<int>(:final value) =>
+        previous == null || value < previous ? null : value - previous,
+      _ => null,
+    };
+    int? nextBase(MetricValue<int> current) => switch (current) {
+      MetricKnown<int>(:final value) => value,
+      _ => null,
+    };
+    final prevAt = _lastMetricsAtMs;
+    final decodeDelta = delta(decodeDrops, _lastDecodeDrops);
+    final renderDelta = delta(renderDrops, _lastRenderDrops);
+    _lastDecodeDrops = nextBase(decodeDrops);
+    _lastRenderDrops = nextBase(renderDrops);
+    _lastMetricsAtMs = nowMs;
+    if (prevAt == null) return null;
+    final dtMs = nowMs - prevAt;
+    if (dtMs < 1000) return null;
+    if (decodeDelta == null && renderDelta == null) return null;
+    if (nominalFps == null || !nominalFps.isFinite || nominalFps <= 0) {
+      return null;
+    }
+    final expected = (nominalFps * dtMs / 1000.0).round();
+    if (expected <= 0) return null;
+    return (
+      droppedFrames: (decodeDelta ?? 0) + (renderDelta ?? 0),
+      totalFrames: expected,
+    );
+  }
 
   void cancelSubscriptions() {
     final err = errorSub;

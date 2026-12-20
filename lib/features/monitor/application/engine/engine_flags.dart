@@ -14,7 +14,7 @@ class EngineFlags {
     this.texture = TextureMode.cell,
     this.windowsQueue = WindowsQueueMode.latest,
     this.engine = EngineMode.rust,
-    this.adaptive = false,
+    this.adaptive = true,
     this.openCap = true,
     this.deferThumbnails = true,
   });
