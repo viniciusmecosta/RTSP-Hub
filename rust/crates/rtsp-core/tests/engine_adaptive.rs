@@ -974,3 +974,230 @@ fn manual_hd_during_gradual_restoration_overrides_immediately() {
         assert_eq!(h.view(id).stream, StreamKind::Main);
     }
 }
+
+fn loaded_open_cap(windows: u64) -> Harness {
+    let mut cfg = EngineConfig::new(EPOCH);
+    cfg.adaptive = true;
+    cfg.open_cap = true;
+    let mut h = Harness::new(cfg);
+    let settings = LayoutSettings {
+        resource_mode: ResourceMode::Quality,
+        ..Default::default()
+    };
+    h.send(
+        0,
+        vec![layout_with(
+            1,
+            settings,
+            vec![slot(1), slot(2), slot(3)],
+            None,
+        )],
+    );
+    h.pump(5_000, |_| Reply::Live);
+    for i in 1..=windows {
+        h.send(5_000 * i + 4_000, vec![proc_metrics(drops(10, 100))]);
+        h.pump(5_000 * i + 5_000, |_| Reply::Live);
+    }
+    h
+}
+
+#[test]
+fn step_one_caps_real_opens_in_flight_to_one() {
+    let mut h = loaded_open_cap(3);
+    assert_eq!(h.state().adaptive.step, AdaptiveStep::DeferAndSpace);
+    let settings = LayoutSettings {
+        resource_mode: ResourceMode::Quality,
+        ..Default::default()
+    };
+    h.send(
+        21_000,
+        vec![layout_with(2, settings, (1..=6).map(slot).collect(), None)],
+    );
+    h.pump(22_000, |_| Reply::Silent);
+    assert_eq!(h.engine.stats().opens_in_flight, 1);
+}
+
+#[test]
+fn step_one_preserves_solitary_retry_and_prioritizes_healthy_cameras() {
+    let mut h = loaded_open_cap(3);
+    assert_eq!(h.state().adaptive.step, AdaptiveStep::DeferAndSpace);
+    let settings = LayoutSettings {
+        resource_mode: ResourceMode::Quality,
+        ..Default::default()
+    };
+    h.send(
+        21_000,
+        vec![layout_with(
+            2,
+            settings,
+            vec![slot(1), slot(2), slot(3), slot(4)],
+            None,
+        )],
+    );
+    h.pump(21_500, |open| {
+        if open.source == source(4) {
+            Reply::Fail(FailureKind::ConnectionRefused)
+        } else {
+            Reply::Live
+        }
+    });
+    assert_eq!(h.view(4).failures, 1);
+    assert!(h.view(4).retry_at.is_some());
+
+    let retry_at = h.view(4).retry_at.unwrap().get();
+    h.pump(retry_at + 1_000, |_| Reply::Live);
+    assert!(h.view(4).ready);
+    assert_eq!(h.view(4).failures, 0);
+
+    let fail_start = h.now + 500;
+    h.send(
+        fail_start,
+        vec![layout_with(
+            3,
+            settings,
+            vec![slot(1), slot(2), slot(3), slot(4), slot(5), slot(6)],
+            None,
+        )],
+    );
+    h.pump(fail_start + 500, |open| {
+        if open.source == source(5) {
+            Reply::Fail(FailureKind::ConnectionRefused)
+        } else {
+            Reply::Silent
+        }
+    });
+    assert_eq!(h.view(5).failures, 1);
+    assert_eq!(h.engine.stats().opens_in_flight, 1);
+    let log_len = h.log.len();
+    let retry_due = h.view(5).retry_at.unwrap().get();
+    h.send(
+        retry_due,
+        vec![layout_with(
+            4,
+            settings,
+            vec![
+                slot(1),
+                slot(2),
+                slot(3),
+                slot(4),
+                slot(5),
+                slot(6),
+                slot(7),
+            ],
+            None,
+        )],
+    );
+    let v6 = h.view(6);
+    let open6_target = h
+        .log
+        .iter()
+        .rev()
+        .find_map(|(_, fx)| match fx {
+            Effect::Open(cmd) if cmd.source == source(6) => Some(cmd.target),
+            _ => None,
+        })
+        .expect("open for source 6");
+    assert_eq!(v6.session, open6_target.session);
+    let fx = h.send(
+        retry_due + 10,
+        vec![
+            Input::Opened(open6_target),
+            Input::FirstFrame(open6_target, frame()),
+        ],
+    );
+    let opened_next = opens(&fx);
+    assert_eq!(opened_next.len(), 1);
+    assert_eq!(opened_next[0].source, source(7));
+    assert!(
+        !h.log[log_len..]
+            .iter()
+            .any(|(_, e)| matches!(e, Effect::Open(cmd) if cmd.source == source(5)))
+    );
+}
+
+#[test]
+fn disabled_preserves_existing_texture_on_slot_swap() {
+    let mut cfg = EngineConfig::new(EPOCH);
+    cfg.sized_textures = true;
+    assert!(!cfg.adaptive);
+    let mut h = Harness::new(cfg);
+    h.send(0, vec![layout(1, &[1, 2], None)]);
+    h.pump(1_000, |_| Reply::Live);
+    let fx = h.now(vec![Input::Resize {
+        slot: 0,
+        width: 640,
+        height: 360,
+    }]);
+    assert!(
+        fx.iter()
+            .any(|e| matches!(e, Effect::SetTextureSize(_, Some(_))))
+    );
+    let swapped = h.now(vec![layout(2, &[2, 1], None)]);
+    assert!(
+        !swapped
+            .iter()
+            .any(|e| matches!(e, Effect::SetTextureSize(_, None))),
+        "{swapped:?}"
+    );
+}
+
+#[test]
+fn pause_during_restore_after_disable_resumes_in_main() {
+    let mut h = loaded_open_cap(15);
+    h.pump(83_000, |_| Reply::Live);
+    assert_eq!(h.state().adaptive.step, AdaptiveStep::PreferSubStream);
+    assert_eq!(h.view(3).stream, StreamKind::Sub);
+    h.now(vec![Input::SetAdaptive { enabled: false }]);
+    h.pump(84_000, |_| Reply::Live);
+    assert_eq!(h.view(1).stream, StreamKind::Main);
+    h.now(vec![Input::Lifecycle { active: false }]);
+    h.pump(85_000, |_| Reply::Live);
+    h.now(vec![Input::Lifecycle { active: true }]);
+    h.pump(120_000, |_| Reply::Live);
+    assert!(!h.state().adaptive.enabled);
+    assert_eq!(h.view(3).stream, StreamKind::Main);
+}
+
+#[test]
+fn delayed_tick_keeps_thirty_seconds_between_effective_steps() {
+    let mut a = AdaptiveController::started_at(true, Millis::ZERO);
+    let high = drops(10, 100);
+    for end in [10_000, 15_000] {
+        a.record(Millis::new(end), high);
+        a.advance(Millis::new(end));
+    }
+    a.record(Millis::new(19_000), high);
+    assert_eq!(a.step(), AdaptiveStep::None);
+    a.advance(Millis::new(45_000));
+    assert_eq!(a.step(), AdaptiveStep::DeferAndSpace);
+    for end in [50_000, 55_000, 60_000, 65_000, 70_000] {
+        a.record(Millis::new(end), high);
+        a.advance(Millis::new(end));
+        assert_eq!(a.step(), AdaptiveStep::DeferAndSpace);
+    }
+    a.record(Millis::new(75_000), high);
+    a.advance(Millis::new(75_000));
+    assert_eq!(a.step(), AdaptiveStep::ReduceHidden);
+}
+
+#[test]
+fn delayed_record_keeps_thirty_seconds_between_effective_steps() {
+    let mut a = AdaptiveController::started_at(true, Millis::ZERO);
+    let high = drops(10, 100);
+    for end in [10_000, 15_000] {
+        a.record(Millis::new(end), high);
+        a.advance(Millis::new(end));
+    }
+    a.record(Millis::new(19_000), high);
+    assert_eq!(a.step(), AdaptiveStep::None);
+    assert!(a.record(Millis::new(46_000), high));
+    assert_eq!(a.step(), AdaptiveStep::DeferAndSpace);
+    for end in [50_000, 55_000, 60_000, 65_000, 70_000, 75_000] {
+        a.record(Millis::new(end), high);
+        a.advance(Millis::new(end));
+        assert_eq!(a.step(), AdaptiveStep::DeferAndSpace);
+    }
+    a.record(Millis::new(80_000), high);
+    a.advance(Millis::new(80_000));
+    assert_eq!(a.step(), AdaptiveStep::ReduceHidden);
+}

@@ -303,6 +303,8 @@ impl Engine {
                     self.adaptive_downgraded.clear();
                     self.restoring_source = None;
                     self.next_restore_at = None;
+                } else {
+                    self.refresh_intents();
                 }
                 self.reconcile_all(fx);
             }
@@ -615,11 +617,22 @@ impl Engine {
             .count()
     }
 
-    fn admissible(&self) -> Option<SessionId> {
-        if !self.config.open_cap {
-            return self.best_queued(|_| true);
+    fn effective_open_cap(&self) -> Option<usize> {
+        let base = self
+            .config
+            .open_cap
+            .then(|| open_cap(self.admissions.profile()));
+        let adaptive = self.adaptive.spaces_opens().then_some(1);
+        match (base, adaptive) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
         }
-        let cap = open_cap(self.admissions.profile());
+    }
+
+    fn admissible(&self) -> Option<SessionId> {
+        let Some(cap) = self.effective_open_cap() else {
+            return self.best_queued(|_| true);
+        };
         let (in_flight, retrying) = self
             .sessions
             .values()
@@ -629,6 +642,11 @@ impl Engine {
             });
         if in_flight >= cap {
             return None;
+        }
+        if cap == 1 {
+            return self
+                .best_queued(|session| !session.is_retrying())
+                .or_else(|| self.best_queued(|_| true));
         }
         let retry_room = retrying + 1 < cap;
         self.best_queued(|session| retry_room || !session.is_retrying())
@@ -792,6 +810,7 @@ impl Engine {
             budget: DecodeBudget::new(),
             budget_op: None,
             texture: None,
+            hidden_texture_reduced: false,
         }));
         session.failures = 0;
         session.last_cause = None;
@@ -835,7 +854,7 @@ impl Engine {
         } else {
             intent.render_box
         };
-        if sized && let Some(size) = texture_change(live, effective_box) {
+        if sized && let Some(size) = texture_change(live, effective_box, hidden_reduced) {
             let op = issue(&mut self.next_op);
             fx.push(Effect::SetTextureSize(
                 Target {
@@ -1382,10 +1401,15 @@ fn layout_needs_warmup(previous: Option<&Layout>, next: &Layout) -> bool {
     visible(previous) != visible(next)
 }
 
-fn texture_change(live: &mut Live, render_box: Option<(u32, u32)>) -> Option<Option<RenderSize>> {
+fn texture_change(
+    live: &mut Live,
+    render_box: Option<(u32, u32)>,
+    hidden_reduced: bool,
+) -> Option<Option<RenderSize>> {
     let Some((box_width, box_height)) = render_box else {
-        if live.texture.is_some() {
+        if live.hidden_texture_reduced && live.texture.is_some() {
             live.texture = None;
+            live.hidden_texture_reduced = false;
             return Some(None);
         }
         return None;
@@ -1399,13 +1423,20 @@ fn texture_change(live: &mut Live, render_box: Option<(u32, u32)>) -> Option<Opt
     )
     .unwrap_or(None);
     if target == live.texture {
+        if !hidden_reduced {
+            live.hidden_texture_reduced = false;
+        }
         return None;
     }
     if let Some(size) = target
         && size.close_to(live.texture)
     {
+        if !hidden_reduced {
+            live.hidden_texture_reduced = false;
+        }
         return None;
     }
     live.texture = target;
+    live.hidden_texture_reduced = hidden_reduced && target.is_some();
     Some(target)
 }

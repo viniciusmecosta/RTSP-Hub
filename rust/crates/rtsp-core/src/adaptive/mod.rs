@@ -443,7 +443,7 @@ impl AdaptiveController {
         let mut changed = false;
         if !self.window.is_empty() {
             let assessment = self.window.assess();
-            changed = self.apply_assessment(end, assessment);
+            changed = self.apply_assessment(now, assessment);
         } else {
             self.reset_streaks();
         }
@@ -474,7 +474,7 @@ impl AdaptiveController {
         let mut changed = false;
         if !self.window.is_empty() {
             let assessment = self.window.assess();
-            changed = self.apply_assessment(end, assessment);
+            changed = self.apply_assessment(now, assessment);
         } else {
             self.reset_streaks();
         }

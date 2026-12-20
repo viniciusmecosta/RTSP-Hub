@@ -137,6 +137,7 @@ pub(crate) struct Live {
     pub budget: DecodeBudget,
     pub budget_op: Option<(OpId, ApplyToken)>,
     pub texture: Option<RenderSize>,
+    pub hidden_texture_reduced: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
