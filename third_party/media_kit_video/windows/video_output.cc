@@ -32,7 +32,7 @@ VideoOutput::VideoOutput(int64_t handle,
           this,
           thread_pool_ref,
           std::move(diagnostics),
-          configuration.queue_mode.value_or(VideoOutputQueueMode::kLatest))) {
+          configuration.queue_mode.value_or(VideoOutputQueueMode::kLegacy))) {
   // The constructor must be invoked through the thread pool, because
   // |ANGLESurfaceManager| & libmpv render context creation can conflict with
   // the existing |Render| or |Resize| calls from another |VideoOutput|
@@ -314,9 +314,12 @@ void VideoOutput::CallbackState::ExecuteLatestRender() {
     render_dirty = false;
   }
 
-  output->CheckAndResize();
-  if (owner.load(std::memory_order_acquire) != nullptr) {
-    output->Render(diagnostics->Enabled() ? diagnostics.get() : nullptr);
+  try {
+    output->CheckAndResize();
+    if (owner.load(std::memory_order_acquire) != nullptr) {
+      output->Render(diagnostics->Enabled() ? diagnostics.get() : nullptr);
+    }
+  } catch (...) {
   }
 
   std::lock_guard<std::mutex> lock(state_mutex);
