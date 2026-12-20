@@ -11,6 +11,7 @@ void main() {
         engine: EngineMode.rust,
         adaptive: false,
         openCap: true,
+        deferThumbnails: true,
       ),
     );
   });
@@ -30,6 +31,12 @@ void main() {
     expect(EngineFlags.parse(openCap: 'false').openCap, isFalse);
     expect(EngineFlags.parse(openCap: ' TRUE ').openCap, isTrue);
     expect(EngineFlags.parse(openCap: 'nao').openCap, isTrue);
+    expect(
+      EngineFlags.parse(deferThumbnails: 'false').deferThumbnails,
+      isFalse,
+    );
+    expect(EngineFlags.parse(deferThumbnails: ' True').deferThumbnails, isTrue);
+    expect(EngineFlags.parse(deferThumbnails: '0').deferThumbnails, isTrue);
   });
 
   test('tolerates case and surrounding spaces', () {

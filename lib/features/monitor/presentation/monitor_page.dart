@@ -74,7 +74,15 @@ class MonitorPage extends StatefulWidget {
 }
 
 class _MonitorPageState extends State<MonitorPage> with WidgetsBindingObserver {
+  static const _thumbnailDelay = Duration(milliseconds: 600);
   final Set<String> _snapshotAttempts = {};
+  late final bool _deferThumbnails;
+  final Map<String, (RtspSession, VoidCallback)> _thumbnailWatchers = {};
+  final Map<String, RtspSession> _readyThumbnails = {};
+  final Set<String> _capturedThumbnails = {};
+  Timer? _thumbnailTimer;
+  int _thumbnailGeneration = 0;
+  bool _capturingThumbnail = false;
   late final SessionMetrics _metrics;
   late final MonitorController _controller;
   final _toolbarFocus = FocusNode(
@@ -111,8 +119,11 @@ class _MonitorPageState extends State<MonitorPage> with WidgetsBindingObserver {
                 windowsQueue: EngineFlags.current.windowsQueue,
                 engine: EngineMode.legacy,
                 adaptive: EngineFlags.current.adaptive,
+                openCap: EngineFlags.current.openCap,
+                deferThumbnails: EngineFlags.current.deferThumbnails,
               )
             : null);
+    _deferThumbnails = (flags ?? EngineFlags.current).deferThumbnails;
     _controller = MonitorController(
       flags: flags,
       bridgeFactory: widget.bridgeFactory,
@@ -161,6 +172,10 @@ class _MonitorPageState extends State<MonitorPage> with WidgetsBindingObserver {
     if (!mounted) return;
     final store = AppScope.of(context);
     final cameraById = {for (final camera in store.cameras) camera.id: camera};
+    if (_deferThumbnails) {
+      _watchThumbnails(cameraById);
+      return;
+    }
     for (final entry in _controller.sessions.entries) {
       final camera = cameraById[entry.key];
       if (camera != null) _captureFirstSnapshot(camera, entry.value);
@@ -200,6 +215,7 @@ class _MonitorPageState extends State<MonitorPage> with WidgetsBindingObserver {
       _diagnosticTimer?.cancel();
       _controlsTimer?.cancel();
       _controller.setLifecycleActive(false);
+      _cancelThumbnails();
       if (mounted) setState(() {});
     }
   }
@@ -226,6 +242,11 @@ class _MonitorPageState extends State<MonitorPage> with WidgetsBindingObserver {
             defaultTargetPlatform == TargetPlatform.iOS)) {
       unawaited(SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge));
     }
+    _cancelThumbnails();
+    for (final id in _thumbnailWatchers.keys.toList()) {
+      _unwatchThumbnail(id);
+    }
+    _readyThumbnails.clear();
     _diagnosticTick.dispose();
     _controlsVisible.dispose();
     _toolbarFocus.dispose();
@@ -367,31 +388,147 @@ class _MonitorPageState extends State<MonitorPage> with WidgetsBindingObserver {
         return;
       }
       final capturedAt = DateTime.now().toUtc();
-      final codec = await ui.instantiateImageCodec(
-        bytes,
-        targetWidth: 640,
-        allowUpscaling: false,
-      );
-      try {
-        final frame = await codec.getNextFrame();
-        try {
-          final data = await frame.image.toByteData(
-            format: ui.ImageByteFormat.png,
-          );
-          if (data == null) return;
-          await store.updateCameraSnapshot(
-            cameraId,
-            data.buffer.asUint8List(),
-            capturedAt: capturedAt,
-          );
-        } finally {
-          frame.image.dispose();
-        }
-      } finally {
-        codec.dispose();
-      }
+      final png = await _thumbnailPng(bytes);
+      if (png == null) return;
+      await store.updateCameraSnapshot(cameraId, png, capturedAt: capturedAt);
     } on Object {
       _snapshotAttempts.remove(cameraId);
+    }
+  }
+
+  Future<Uint8List?> _thumbnailPng(Uint8List bytes) async {
+    final codec = await ui.instantiateImageCodec(
+      bytes,
+      targetWidth: 640,
+      allowUpscaling: false,
+    );
+    try {
+      final frame = await codec.getNextFrame();
+      try {
+        final data = await frame.image.toByteData(
+          format: ui.ImageByteFormat.png,
+        );
+        return data?.buffer.asUint8List();
+      } finally {
+        frame.image.dispose();
+      }
+    } finally {
+      codec.dispose();
+    }
+  }
+
+  bool _wantsThumbnail(String id, CameraDevice? camera) =>
+      camera != null &&
+      camera.thumbnailCapturedAt == null &&
+      !_capturedThumbnails.contains(id);
+
+  void _watchThumbnails(Map<String, CameraDevice> cameraById) {
+    final sessions = _controller.sessions;
+    for (final entry in _thumbnailWatchers.entries.toList()) {
+      if (!identical(sessions[entry.key], entry.value.$1) ||
+          !_wantsThumbnail(entry.key, cameraById[entry.key])) {
+        _unwatchThumbnail(entry.key);
+      }
+    }
+    _readyThumbnails.removeWhere(
+      (id, session) => !identical(sessions[id], session),
+    );
+    for (final entry in sessions.entries) {
+      final id = entry.key;
+      if (!_wantsThumbnail(id, cameraById[id]) ||
+          _thumbnailWatchers.containsKey(id)) {
+        continue;
+      }
+      final session = entry.value;
+      void listener() {
+        if (session.firstFrameRendered.value) _queueThumbnail(id, session);
+      }
+
+      session.firstFrameRendered.addListener(listener);
+      _thumbnailWatchers[id] = (session, listener);
+      if (session.firstFrameRendered.value) _readyThumbnails[id] = session;
+    }
+    _settleThumbnails();
+  }
+
+  void _unwatchThumbnail(String id) {
+    final watcher = _thumbnailWatchers.remove(id);
+    if (watcher == null) return;
+    watcher.$1.firstFrameRendered.removeListener(watcher.$2);
+  }
+
+  void _queueThumbnail(String id, RtspSession session) {
+    if (!mounted || !identical(_controller.sessionFor(id), session)) return;
+    _readyThumbnails[id] = session;
+    _settleThumbnails();
+  }
+
+  void _settleThumbnails() {
+    _cancelThumbnails();
+    if (!mounted || !_appActive || _readyThumbnails.isEmpty) return;
+    _thumbnailTimer = Timer(_thumbnailDelay, _captureNextThumbnail);
+  }
+
+  void _cancelThumbnails() {
+    _thumbnailGeneration++;
+    _thumbnailTimer?.cancel();
+    _thumbnailTimer = null;
+  }
+
+  bool _thumbnailCurrent(String id, RtspSession session, int generation) =>
+      mounted &&
+      _appActive &&
+      generation == _thumbnailGeneration &&
+      identical(_controller.sessionFor(id), session) &&
+      session.firstFrameRendered.value;
+
+  void _captureNextThumbnail() {
+    _thumbnailTimer = null;
+    if (!mounted || _capturingThumbnail || !_appActive) return;
+    _readyThumbnails.removeWhere(
+      (id, session) =>
+          !identical(_controller.sessionFor(id), session) ||
+          !session.firstFrameRendered.value,
+    );
+    if (_readyThumbnails.isEmpty) return;
+    final id = _readyThumbnails.keys.first;
+    final session = _readyThumbnails.remove(id)!;
+    _capturingThumbnail = true;
+    unawaited(
+      _captureThumbnail(id, session, _thumbnailGeneration).whenComplete(() {
+        _capturingThumbnail = false;
+        if (mounted && _readyThumbnails.isNotEmpty) _settleThumbnails();
+      }),
+    );
+  }
+
+  Future<void> _captureThumbnail(
+    String id,
+    RtspSession session,
+    int generation,
+  ) async {
+    final store = AppScope.of(context);
+    try {
+      final bytes = await session.screenshot().timeout(
+        const Duration(seconds: 3),
+      );
+      if (!_thumbnailCurrent(id, session, generation)) {
+        if (mounted && identical(_controller.sessionFor(id), session)) {
+          _readyThumbnails[id] = session;
+        }
+        return;
+      }
+      if (bytes == null) return;
+      final capturedAt = DateTime.now().toUtc();
+      final png = await _thumbnailPng(bytes);
+      if (png == null || !mounted) return;
+      _capturedThumbnails.add(id);
+      _unwatchThumbnail(id);
+      if (!await store.updateCameraSnapshot(id, png, capturedAt: capturedAt)) {
+        _capturedThumbnails.remove(id);
+      }
+    } on Object {
+      return;
     }
   }
 

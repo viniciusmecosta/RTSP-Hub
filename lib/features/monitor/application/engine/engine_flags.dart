@@ -16,6 +16,7 @@ class EngineFlags {
     this.engine = EngineMode.rust,
     this.adaptive = false,
     this.openCap = true,
+    this.deferThumbnails = true,
   });
 
   factory EngineFlags.parse({
@@ -24,6 +25,7 @@ class EngineFlags {
     String engine = '',
     String adaptive = '',
     String openCap = '',
+    String deferThumbnails = '',
   }) {
     const defaults = EngineFlags();
     T pick<T extends Enum>(List<T> values, String raw, T fallback) =>
@@ -43,6 +45,7 @@ class EngineFlags {
       engine: pick(EngineMode.values, engine, defaults.engine),
       adaptive: flag(adaptive, defaults.adaptive),
       openCap: flag(openCap, defaults.openCap),
+      deferThumbnails: flag(deferThumbnails, defaults.deferThumbnails),
     );
   }
 
@@ -52,6 +55,7 @@ class EngineFlags {
     engine: const String.fromEnvironment('RTSP_ENGINE'),
     adaptive: const String.fromEnvironment('RTSP_ADAPTIVE'),
     openCap: const String.fromEnvironment('RTSP_OPEN_CAP'),
+    deferThumbnails: const String.fromEnvironment('RTSP_THUMB_DEFER'),
   );
 
   final TextureMode texture;
@@ -59,6 +63,7 @@ class EngineFlags {
   final EngineMode engine;
   final bool adaptive;
   final bool openCap;
+  final bool deferThumbnails;
 
   bool sizesTexturesOn(String operatingSystem) => switch (texture) {
     TextureMode.legacy => operatingSystem == 'linux',
@@ -76,9 +81,16 @@ class EngineFlags {
       other.windowsQueue == windowsQueue &&
       other.engine == engine &&
       other.adaptive == adaptive &&
-      other.openCap == openCap;
+      other.openCap == openCap &&
+      other.deferThumbnails == deferThumbnails;
 
   @override
-  int get hashCode =>
-      Object.hash(texture, windowsQueue, engine, adaptive, openCap);
+  int get hashCode => Object.hash(
+    texture,
+    windowsQueue,
+    engine,
+    adaptive,
+    openCap,
+    deferThumbnails,
+  );
 }
