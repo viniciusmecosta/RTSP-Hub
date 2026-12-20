@@ -64,6 +64,41 @@ add_subdirectory("runner")
 # Run the Flutter tool portions of the build. This must not be removed.
 add_dependencies(${BINARY_NAME} flutter_assemble)
 
+set(RTSP_FFI_DEFAULT OFF)
+if(FLUTTER_TARGET_PLATFORM STREQUAL "linux-x64")
+  set(RTSP_FFI_DEFAULT ON)
+endif()
+option(RTSP_FFI "Inclui o núcleo Rust no bundle Linux x64" ${RTSP_FFI_DEFAULT})
+if(DEFINED ENV{RTSP_FFI})
+  set(RTSP_FFI "$ENV{RTSP_FFI}")
+  if(NOT RTSP_FFI MATCHES "^(ON|OFF)$")
+    message(FATAL_ERROR "RTSP_FFI deve ser ON ou OFF.")
+  endif()
+endif()
+
+if(RTSP_FFI)
+  if(NOT FLUTTER_TARGET_PLATFORM STREQUAL "linux-x64")
+    message(FATAL_ERROR "RTSP_FFI requer o alvo Flutter linux-x64.")
+  endif()
+  find_program(CARGO_EXECUTABLE cargo HINTS "$ENV{CARGO_HOME}/bin" "$ENV{HOME}/.cargo/bin")
+  if(NOT CARGO_EXECUTABLE)
+    message(FATAL_ERROR "RTSP_FFI=ON requer o Cargo. Instale a toolchain Rust definida em rust/rust-toolchain.toml ou use RTSP_FFI=OFF.")
+  endif()
+
+  set(RTSP_RUST_WORKSPACE "${CMAKE_CURRENT_SOURCE_DIR}/../rust")
+  set(RTSP_RUST_TARGET "x86_64-unknown-linux-gnu")
+  set(RTSP_RUST_TARGET_DIR "${CMAKE_CURRENT_BINARY_DIR}/rust-target")
+  set(RTSP_FFI_LIBRARY "${RTSP_RUST_TARGET_DIR}/${RTSP_RUST_TARGET}/release/librtsp_ffi.so")
+  add_custom_target(rtsp_ffi_build
+    COMMAND "${CARGO_EXECUTABLE}" build --release --locked -p rtsp-ffi
+            --target "${RTSP_RUST_TARGET}" --target-dir "${RTSP_RUST_TARGET_DIR}"
+    BYPRODUCTS "${RTSP_FFI_LIBRARY}"
+    WORKING_DIRECTORY "${RTSP_RUST_WORKSPACE}"
+    VERBATIM
+  )
+  add_dependencies(${BINARY_NAME} rtsp_ffi_build)
+endif()
+
 # Only the install-generated bundle's copy of the executable will launch
 # correctly, since the resources must in the right relative locations. To avoid
 # people trying to run the unbundled copy, put it in a subdirectory instead of
@@ -106,6 +141,11 @@ install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/icons/hicolor/256x256/apps/rtsp-hub.p
 
 install(FILES "${FLUTTER_LIBRARY}" DESTINATION "${INSTALL_BUNDLE_LIB_DIR}"
   COMPONENT Runtime)
+
+if(RTSP_FFI)
+  install(FILES "${RTSP_FFI_LIBRARY}" DESTINATION "${INSTALL_BUNDLE_LIB_DIR}"
+    COMPONENT Runtime)
+endif()
 
 foreach(bundled_library ${PLUGIN_BUNDLED_LIBRARIES})
   install(FILES "${bundled_library}"
