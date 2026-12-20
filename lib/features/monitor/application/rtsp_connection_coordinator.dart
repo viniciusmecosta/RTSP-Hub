@@ -20,13 +20,33 @@ class RtspConnectionCoordinator {
   Duration? _lastStart;
   Timer? _timer;
   int _active = 0;
+  int _stuck = 0;
+  bool _recovering = false;
   bool _disposed = false;
+
+  static const maxStuck = 64;
 
   int get activeConnections => _active;
   int get queuedConnections => _queue.length;
   int get openingConnections => _openLeases.length;
   int get queuedOpens => _openQueue.length;
   bool get capsOpens => _maxOpens != null;
+  int get stuckCloses => _stuck;
+  bool get recovering => _recovering;
+
+  void markStuck() {
+    _stuck++;
+    if (_stuck >= maxStuck) _recovering = true;
+  }
+
+  void clearStuck() {
+    if (_stuck > 0) _stuck--;
+    if (_recovering && _stuck < maxStuck ~/ 2) {
+      _recovering = false;
+      _drain();
+      _drainOpens();
+    }
+  }
 
   void configure({
     required int maxConcurrent,
@@ -42,10 +62,7 @@ class RtspConnectionCoordinator {
     _drainOpens();
   }
 
-  RtspConnectionTicket requestOpen({
-    int priority = 0,
-    required Duration timeout,
-  }) {
+  RtspConnectionTicket requestOpen({int priority = 0, Duration? timeout}) {
     final ticket = RtspConnectionTicket._(this, priority, timeout);
     if (_disposed) {
       ticket._result.complete(null);
@@ -58,6 +75,7 @@ class RtspConnectionCoordinator {
 
   void _drainOpens() {
     while (!_disposed &&
+        !_recovering &&
         _openQueue.isNotEmpty &&
         (_maxOpens == null || _openLeases.length < _maxOpens!)) {
       final next = _openQueue.removeAt(_highest(_openQueue));
@@ -65,7 +83,7 @@ class RtspConnectionCoordinator {
       lease = RtspConnectionLease._(() {
         _openLeases.remove(lease);
         _drainOpens();
-      }, next._timeout ?? preparationTimeout);
+      }, next._timeout);
       _openLeases.add(lease);
       next._result.complete(lease);
     }
@@ -92,6 +110,7 @@ class RtspConnectionCoordinator {
 
   void _drain() {
     if (_disposed ||
+        _recovering ||
         _timer != null ||
         _active >= _maxConcurrent ||
         _queue.isEmpty) {
@@ -160,8 +179,8 @@ class RtspConnectionTicket {
 }
 
 class RtspConnectionLease {
-  RtspConnectionLease._(this._onRelease, Duration timeout) {
-    _deadline = Timer(timeout, release);
+  RtspConnectionLease._(this._onRelease, Duration? timeout) {
+    if (timeout != null) _deadline = Timer(timeout, release);
   }
   final void Function() _onRelease;
   Timer? _deadline;

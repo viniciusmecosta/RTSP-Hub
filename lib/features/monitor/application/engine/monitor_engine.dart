@@ -89,6 +89,7 @@ class LegacyMonitorEngine extends MonitorEngine {
   Future<void>? _starting;
   Future<void>? _closing;
   (PlaybackAdapter, RtspConnectionLease)? _openSlot;
+  final Map<PlaybackAdapter, Future<void>> _closings = {};
   Future<void>? _disposing;
   int _generation = 0;
   int _failures = 0;
@@ -278,10 +279,7 @@ class LegacyMonitorEngine extends MonitorEngine {
       lease?.release();
       lease = null;
       if (coordinator != null && coordinator.capsOpens) {
-        final ticket = coordinator.requestOpen(
-          priority: connectionPriority,
-          timeout: firstFrameTimeout * 2 + closeTimeout,
-        );
+        final ticket = coordinator.requestOpen(priority: connectionPriority);
         _connectionTicket = ticket;
         final openLease = await ticket.ready;
         if (identical(_connectionTicket, ticket)) _connectionTicket = null;
@@ -295,7 +293,7 @@ class LegacyMonitorEngine extends MonitorEngine {
       _metrics.opening(generation);
       await playback.open().timeout(firstFrameTimeout);
       if (generation != _generation || _disposed) return;
-      await playback.disableAudio();
+      await playback.disableAudio().timeout(firstFrameTimeout);
       if (generation != _generation || _disposed) return;
       await playback
           .waitForFirstFrame(
@@ -628,17 +626,28 @@ class LegacyMonitorEngine extends MonitorEngine {
   }
 
   Future<void> _closePlayback(PlaybackAdapter playback) {
+    if (_closings[playback] case final pending?) return pending;
     final previous = _closing;
-    final closing = () async {
+    final coordinator = connectionCoordinator;
+    late final Future<void> closing;
+    closing = () async {
       if (previous != null) await previous;
-      final stuck = Timer(closeTimeout, () => _releaseOpenSlot(playback));
+      var stuck = false;
+      final deadline = Timer(closeTimeout, () {
+        stuck = true;
+        coordinator?.markStuck();
+        _releaseOpenSlot(playback);
+      });
       try {
         await playback.close();
       } finally {
-        stuck.cancel();
+        deadline.cancel();
+        if (stuck) coordinator?.clearStuck();
         _releaseOpenSlot(playback);
+        if (identical(_closings[playback], closing)) _closings.remove(playback);
       }
     }();
+    _closings[playback] = closing;
     _closing = closing;
     return closing;
   }

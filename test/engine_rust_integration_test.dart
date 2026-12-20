@@ -773,6 +773,35 @@ void main() {
       });
     });
 
+    test('legacy freezes admissions with 64 stuck closes', () {
+      fakeAsync((t) {
+        final gate = Completer<void>();
+        final fleet = {
+          for (var i = 1; i <= 65; i++)
+            'c$i': _CameraBehavior('c$i')
+              ..holdOpen = true
+              ..closeGate = gate,
+          'last': _CameraBehavior('last'),
+        };
+        final log = _FleetLog();
+        final c = create(t, fleet, log);
+        c.syncLayout(_intent(fleet, resourceMode: 'light'));
+        t.elapse(const Duration(seconds: 700));
+        expect(log.openedUris.length, 65);
+        expect(log.openedUris['last'], isNull);
+        expect(c.connectionCoordinator.stuckCloses, 65);
+        expect(c.connectionCoordinator.recovering, true);
+        expect(c.connectionCoordinator.openingConnections, 0);
+        gate.complete();
+        t.elapse(const Duration(seconds: 1));
+        expect(c.connectionCoordinator.stuckCloses, 0);
+        expect(c.connectionCoordinator.recovering, false);
+        expect(c.sessionFor('last')!.firstFrameRendered.value, true);
+        c.dispose();
+        t.elapse(const Duration(seconds: 30));
+      });
+    });
+
     for (final mode in [EngineMode.legacy, EngineMode.rust]) {
       test('${mode.name} failed dispose keeps the camera stuck', () {
         fakeAsync((t) {
@@ -795,6 +824,40 @@ void main() {
         });
       });
     }
+
+    test('legacy audio setup never pushes opens past the cap', () {
+      fakeAsync((t) {
+        final audio = Completer<void>();
+        final fleet = {
+          for (var i = 0; i < 4; i++)
+            'p$i': _CameraBehavior('p$i')
+              ..autoFrame = false
+              ..audioGate = audio,
+        };
+        final log = _FleetLog();
+        final c = create(t, fleet, log);
+        c.syncLayout(_intent(fleet, resourceMode: 'light'));
+        var peak = 0;
+        for (var i = 0; i < 300; i++) {
+          t.elapse(const Duration(milliseconds: 100));
+          final opening = log.deferredPlayers
+              .where(
+                (p) => p._opened && !p.isDisposed && !p.firstFrame.isCompleted,
+              )
+              .length;
+          if (opening > peak) peak = opening;
+          expect(
+            c.connectionCoordinator.openingConnections,
+            lessThanOrEqualTo(2),
+          );
+        }
+        expect(peak, 2);
+        expect(log.openedUris.length, 4);
+        audio.complete();
+        c.dispose();
+        t.elapse(const Duration(seconds: 30));
+      });
+    });
 
     test('Rust shutdown waits for the real disposal', () async {
       final fleet = {'l': _CameraBehavior('l')};
