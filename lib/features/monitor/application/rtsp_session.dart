@@ -81,6 +81,7 @@ class RtspSession extends ChangeNotifier {
   ValueNotifier<bool> get firstFrameRendered => _engine.firstFrameRendered;
   Player? get player => _engine.playback?.player;
   VideoController? get videoController => _engine.playback?.videoController;
+  int get generation => _engine.generation;
   Stream<PlayerLog>? get logs => _engine.playback?.logs;
   int get reconnectAttempts => _engine.reconnectAttempts;
   int? get firstFrameLatencyMs => _engine.firstFrameLatencyMs;

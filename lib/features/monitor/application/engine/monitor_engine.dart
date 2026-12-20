@@ -31,6 +31,7 @@ abstract class MonitorEngine {
   final ValueNotifier<bool> firstFrameRendered = ValueNotifier(false);
 
   PlaybackAdapter? get playback;
+  int get generation;
   int get reconnectAttempts;
   int? get firstFrameLatencyMs;
   Duration? get nextRetryDelay;
@@ -76,6 +77,7 @@ class LegacyMonitorEngine extends MonitorEngine {
   StreamSubscription<String>? _errorSubscription;
   StreamSubscription<bool>? _playingSubscription;
   StreamSubscription<Duration>? _positionSubscription;
+  StreamSubscription<void>? _videoSizeSubscription;
   Timer? _retryTimer;
   Timer? _progressTimer;
   Future<void>? _starting;
@@ -97,8 +99,11 @@ class LegacyMonitorEngine extends MonitorEngine {
   final _latencyGuard = RtspLatencyGuard();
   Size? _renderBox;
   RtspRenderSize? _renderSize;
+  bool _resizing = false;
   SessionMetricsTrack _metrics = SessionMetricsTrack.disabled;
 
+  @override
+  int get generation => _generation;
   @override
   int get reconnectAttempts => _totalReconnectAttempts;
   @override
@@ -183,6 +188,8 @@ class LegacyMonitorEngine extends MonitorEngine {
     _droppedFrames = null;
     _lastDecodeError = null;
     final generation = ++_generation;
+    _renderSize = null;
+    _resizing = false;
     _metrics.requested(generation);
     final started = Stopwatch();
     RtspConnectionLease? lease;
@@ -236,6 +243,13 @@ class LegacyMonitorEngine extends MonitorEngine {
         if (generation != _generation || _disposed) return;
         _health.positionChanged(position, _healthClock.elapsed);
       });
+      if (_sizedTextures) {
+        _videoSizeSubscription = playback.videoSizeChanges.listen((_) {
+          if (firstFrameRendered.value) {
+            unawaited(_applyRenderSize(playback, generation));
+          }
+        });
+      }
       _latencyGuard.reset();
       _progressTimer = Timer.periodic(const Duration(seconds: 5), (_) {
         unawaited(_checkPlaybackHealth(playback, generation));
@@ -268,22 +282,23 @@ class LegacyMonitorEngine extends MonitorEngine {
           )
           .timeout(firstFrameTimeout);
       if (generation == _generation && !_disposed) {
-        await playback.setDecodeBudget(_background);
-        if (generation != _generation || _disposed) return;
-        _renderSize = null;
-        _applyRenderSize();
+        final budget = playback.setDecodeBudget(_background);
         _firstFrameLatencyMs = started.elapsedMilliseconds;
         _failures = 0;
         _health.begin(_healthClock.elapsed);
-        firstFrameRendered.value = true;
         _metrics.ready(
           generation,
           inputWidth: playback.width,
           inputHeight: playback.height,
         );
+        unawaited(_applyRenderSize(playback, generation));
+        if (generation != _generation || _disposed) return;
+        firstFrameRendered.value = true;
+        if (generation != _generation || _disposed) return;
         status.value = CameraPlaybackStatus.playing;
         error.value = null;
         notifyListeners();
+        await budget;
       }
     } on Object catch (exception) {
       if (generation == _generation && !_disposed) {
@@ -350,35 +365,80 @@ class LegacyMonitorEngine extends MonitorEngine {
 
   @override
   void updateRenderBox(Size physicalSize) {
-    if (!_sizedTextures || _disposed) return;
+    if (!_sizedTextures ||
+        _disposed ||
+        !physicalSize.isFinite ||
+        physicalSize.isEmpty) {
+      return;
+    }
     _renderBox = physicalSize;
-    _applyRenderSize();
+    final playback = _playback;
+    if (playback != null && firstFrameRendered.value) {
+      unawaited(_applyRenderSize(playback, _generation));
+    }
   }
 
-  void _applyRenderSize() {
+  ({Size box, int width, int height})? _renderRequest(
+    PlaybackAdapter playback,
+  ) {
     final box = _renderBox;
-    final playback = _playback;
-    if (box == null || playback == null || !firstFrameRendered.value) return;
-    final videoWidth = playback.width;
-    final videoHeight = playback.height;
-    if (videoWidth == null || videoHeight == null) return;
-    final target = RtspRenderSize.fit(
-      videoWidth: videoWidth,
-      videoHeight: videoHeight,
-      boxWidth: box.width,
-      boxHeight: box.height,
-    );
-    final current = _renderSize;
-    if (target == current) return;
-    if (target != null && target.closeTo(current)) return;
-    _renderSize = target;
-    _metrics.textureSized(
-      _generation,
-      width: target?.width ?? videoWidth,
-      height: target?.height ?? videoHeight,
-    );
+    final width = playback.width;
+    final height = playback.height;
+    if (box == null ||
+        width == null ||
+        height == null ||
+        width <= 0 ||
+        height <= 0) {
+      return null;
+    }
+    return (box: box, width: width, height: height);
+  }
 
-    unawaited(playback.setTextureSize(target).catchError((Object _) {}));
+  Future<void> _applyRenderSize(
+    PlaybackAdapter playback,
+    int generation,
+  ) async {
+    bool isCurrent() =>
+        !_disposed &&
+        generation == _generation &&
+        identical(_playback, playback);
+    if (_resizing || !isCurrent()) return;
+    _resizing = true;
+    try {
+      var request = _renderRequest(playback);
+      while (request != null && isCurrent()) {
+        final target = RtspRenderSize.fit(
+          videoWidth: request.width,
+          videoHeight: request.height,
+          boxWidth: request.box.width,
+          boxHeight: request.box.height,
+        );
+        if (target == _renderSize || (target?.closeTo(_renderSize) ?? false)) {
+          return;
+        }
+        var applied = false;
+        try {
+          await playback.setTextureSize(target);
+          applied = true;
+        } on Object {
+          applied = false;
+        }
+        if (!isCurrent()) return;
+        if (applied) {
+          _renderSize = target;
+          _metrics.textureSized(
+            generation,
+            width: target?.width ?? request.width,
+            height: target?.height ?? request.height,
+          );
+        }
+        final latest = _renderRequest(playback);
+        if (latest == request) return;
+        request = latest;
+      }
+    } finally {
+      if (isCurrent()) _resizing = false;
+    }
   }
 
   Future<void> _checkLatency(PlaybackAdapter playback, int generation) async {
@@ -413,9 +473,11 @@ class LegacyMonitorEngine extends MonitorEngine {
     await _errorSubscription?.cancel();
     await _playingSubscription?.cancel();
     await _positionSubscription?.cancel();
+    await _videoSizeSubscription?.cancel();
     _errorSubscription = null;
     _playingSubscription = null;
     _positionSubscription = null;
+    _videoSizeSubscription = null;
     if (playback != null) {
       await _closePlayback(playback);
     }
@@ -440,6 +502,7 @@ class LegacyMonitorEngine extends MonitorEngine {
     await _errorSubscription?.cancel();
     await _playingSubscription?.cancel();
     await _positionSubscription?.cancel();
+    await _videoSizeSubscription?.cancel();
     final playback = _playback;
     _playback = null;
     if (playback != null) await _closePlayback(playback);
@@ -494,9 +557,11 @@ class LegacyMonitorEngine extends MonitorEngine {
     _errorSubscription?.cancel();
     _playingSubscription?.cancel();
     _positionSubscription?.cancel();
+    _videoSizeSubscription?.cancel();
     _errorSubscription = null;
     _playingSubscription = null;
     _positionSubscription = null;
+    _videoSizeSubscription = null;
     if (oldPlayback != null) unawaited(_closePlayback(oldPlayback));
     _failures++;
     error.value = message;

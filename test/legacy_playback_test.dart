@@ -16,6 +16,7 @@ import 'package:rtsp_hub/features/monitor/application/engine/legacy_player_facto
 import 'package:rtsp_hub/features/monitor/application/rtsp_connection_coordinator.dart';
 import 'package:rtsp_hub/features/monitor/application/rtsp_session.dart';
 import 'package:rtsp_hub/features/monitor/presentation/monitor_page.dart';
+import 'package:rtsp_hub/features/monitor/presentation/widgets/monitor_camera_tile.dart';
 
 import 'global_connection_backup_test.dart'
     show MemoryCredentials, MemoryRepository;
@@ -77,6 +78,9 @@ class _Streams extends Fake implements PlayerStream {
     sync: true,
     onCancel: () async {},
   );
+  final videoParamsEvents = StreamController<VideoParams>(
+    onCancel: () async {},
+  );
   @override
   Stream<bool> get playing => playingEvents.stream;
   @override
@@ -89,6 +93,8 @@ class _Streams extends Fake implements PlayerStream {
   Stream<int?> get width => const Stream.empty();
   @override
   Stream<int?> get height => const Stream.empty();
+  @override
+  Stream<VideoParams> get videoParams => videoParamsEvents.stream;
 }
 
 class _Player extends Fake implements Player {
@@ -101,7 +107,12 @@ class _Player extends Fake implements Player {
   @override
   final _Streams stream = _Streams();
   @override
-  PlayerState get state => const PlayerState(width: 1280, height: 720);
+  PlayerState state = const PlayerState(width: 1280, height: 720);
+
+  void changeDimensions(int width, int height) {
+    state = state.copyWith(width: width, height: height);
+    stream.videoParamsEvents.add(VideoParams(dw: width, dh: height));
+  }
 
   @override
   Future<void> open(Playable playable, {bool play = true}) async {
@@ -132,6 +143,7 @@ class _Player extends Fake implements Player {
     unawaited(stream.playingEvents.close());
     unawaited(stream.errors.close());
     unawaited(stream.positions.close());
+    unawaited(stream.videoParamsEvents.close());
   }
 }
 
@@ -146,6 +158,7 @@ class _Controller extends Fake implements VideoController {
   final rect = ValueNotifier<Rect?>(const Rect.fromLTWH(0, 0, 1280, 720));
   final waiting = Completer<void>();
   final signal = Completer<void>();
+  Future<void>? resizeResult;
 
   @override
   Future<void> get waitUntilFirstFrameRendered {
@@ -156,11 +169,14 @@ class _Controller extends Fake implements VideoController {
   @override
   Future<void> setSize({int? width, int? height}) async {
     effects.add('size ${width}x$height');
+    await resizeResult;
   }
 }
 
 class _Factory extends LegacyPlayerFactory {
   final effects = <String>[];
+  Iterable<String> get sizeEffects =>
+      effects.where((e) => e.startsWith('size '));
   _Factory([RtspConnectionCoordinator? coordinator])
     : coordinator =
           coordinator ?? RtspConnectionCoordinator(spacing: Duration.zero);
@@ -200,6 +216,31 @@ class _Factory extends LegacyPlayerFactory {
       playerFactory: this,
     );
   }
+}
+
+class _TileSession extends RtspSession {
+  _TileSession(this.videoController)
+    : super(
+        camera: const CameraDevice(
+          id: 'tile',
+          name: 'Teste',
+          host: 'example.invalid',
+          mainPath: '/main',
+        ),
+        password: null,
+        defaultPort: 554,
+        bufferMs: 300,
+        useMainStream: true,
+      );
+
+  @override
+  VideoController? videoController;
+  @override
+  int generation = 0;
+  final boxes = <Size>[];
+
+  @override
+  void updateRenderBox(Size physicalSize) => boxes.add(physicalSize);
 }
 
 void main() {
@@ -257,7 +298,7 @@ void main() {
   });
 
   test(
-    'legacy preserves admission, frame, budget, resize and close order',
+    'B2 intentionally applies the pending size at first frame without layout',
     () async {
       final factory = _Factory();
       final session = factory.session();
@@ -277,10 +318,15 @@ void main() {
       await session.setBackground(true);
       final starting = session.start();
       await factory.controller.waiting.future;
+      factory.controller.rect.value = Rect.zero;
       expect(session.firstFrameRendered.value, isFalse);
       expect(session.status.value, CameraPlaybackStatus.playing);
       expect(session.videoController, same(factory.controller));
       factory.controller.signal.complete();
+      await Future<void>.delayed(Duration.zero);
+      expect(session.firstFrameRendered.value, isFalse);
+      expect(factory.sizeEffects, isEmpty);
+      factory.controller.rect.value = const Rect.fromLTWH(0, 0, 1280, 720);
       await starting;
       expect(session.firstFrameRendered.value, isTrue);
       expect(factory.effects, [
@@ -288,6 +334,7 @@ void main() {
         'surface',
         'open true leases=0',
         'audio no',
+        if (Platform.isLinux) 'size 320x180',
         'budget nonref',
       ]);
       await session.start();
@@ -300,8 +347,7 @@ void main() {
       expect(session.player, isNull);
       expect(session.status.value, CameraPlaybackStatus.paused);
       await session.disposeSession();
-      expect(factory.effects.skip(5), [
-        if (Platform.isLinux) 'size 320x180',
+      expect(factory.effects.skip(Platform.isLinux ? 6 : 5), [
         'budget default',
         'stop',
         'dispose',
@@ -317,6 +363,144 @@ void main() {
         'ended',
       ]);
     },
+  );
+
+  test(
+    'applies a box after readiness and restores the natural texture',
+    () async {
+      final factory = _Factory();
+      final session = factory.session();
+      addTearDown(session.disposeSession);
+      factory.controller.signal.complete();
+      await session.start();
+      expect(factory.sizeEffects, isEmpty);
+      session.updateRenderBox(const Size(320, 180));
+      await Future<void>.delayed(Duration.zero);
+      session.updateRenderBox(const Size(1280, 720));
+      await Future<void>.delayed(Duration.zero);
+      expect(factory.sizeEffects, ['size 320x180', 'size nullxnull']);
+    },
+    skip: !Platform.isLinux,
+  );
+
+  test('a failed resize leaves metrics unchanged and permits retry', () async {
+    final factory = _Factory();
+    final session = factory.session();
+    final textures = <Object?>[];
+    final metrics = SessionMetrics(
+      enabled: true,
+      sink: (record) {
+        if (record['phase'] == 'texture') {
+          textures.add((
+            record['texture_w'],
+            record['texture_h'],
+            record['texture_basis'],
+          ));
+        }
+      },
+      addTimings: (_) {},
+      removeTimings: (_) {},
+    );
+    addTearDown(metrics.dispose);
+    addTearDown(session.disposeSession);
+    session.attachMetrics(metrics.track());
+    final resize = Completer<void>();
+    factory.controller.resizeResult = resize.future;
+    session.updateRenderBox(const Size(320, 180));
+    factory.controller.signal.complete();
+    await session.start();
+    expect(factory.sizeEffects, ['size 320x180']);
+    expect(textures, isEmpty);
+    resize.completeError(StateError('test resize failure'));
+    await Future<void>.delayed(Duration.zero);
+    expect(textures, isEmpty);
+    expect(session.firstFrameRendered.value, isTrue);
+    factory.controller.resizeResult = null;
+    session.updateRenderBox(const Size(320, 180));
+    await Future<void>.delayed(Duration.zero);
+    expect(factory.sizeEffects, ['size 320x180', 'size 320x180']);
+    expect(textures, [(320, 180, 'requested')]);
+  }, skip: !Platform.isLinux);
+
+  test(
+    'serializes resize calls and retains only the latest pending box',
+    () async {
+      final factory = _Factory();
+      final session = factory.session();
+      addTearDown(session.disposeSession);
+      final resize = Completer<void>();
+      factory.controller.resizeResult = resize.future;
+      session.updateRenderBox(const Size(320, 180));
+      factory.controller.signal.complete();
+      await session.start();
+      session.updateRenderBox(const Size(400, 225));
+      session.updateRenderBox(const Size(640, 360));
+      expect(factory.sizeEffects, ['size 320x180']);
+      resize.complete();
+      await Future<void>.delayed(Duration.zero);
+      expect(factory.sizeEffects, ['size 320x180', 'size 640x360']);
+    },
+    skip: !Platform.isLinux,
+  );
+
+  test(
+    'disposing during resize drops its completion and the next box',
+    () async {
+      final factory = _Factory();
+      final session = factory.session();
+      final phases = <Object?>[];
+      final metrics = SessionMetrics(
+        enabled: true,
+        sink: (record) {
+          if (record['kind'] == 'phase') phases.add(record['phase']);
+        },
+        addTimings: (_) {},
+        removeTimings: (_) {},
+      );
+      addTearDown(metrics.dispose);
+      session.attachMetrics(metrics.track());
+      final resize = Completer<void>();
+      factory.controller.resizeResult = resize.future;
+      session.updateRenderBox(const Size(320, 180));
+      factory.controller.signal.complete();
+      await session.start();
+      session.updateRenderBox(const Size(640, 360));
+      await session.disposeSession();
+      resize.complete();
+      await Future<void>.delayed(Duration.zero);
+      expect(factory.sizeEffects, ['size 320x180']);
+      expect(phases, isNot(contains('texture')));
+      expect(phases.last, 'ended');
+    },
+    skip: !Platform.isLinux,
+  );
+
+  test(
+    'refits changed stream dimensions and leaves tiny video natural',
+    () async {
+      final factory = _Factory();
+      final session = factory.session();
+      addTearDown(session.disposeSession);
+      factory.player.changeDimensions(32, 48);
+      session.updateRenderBox(const Size(16, 9));
+      factory.controller.signal.complete();
+      await session.start();
+      expect(factory.sizeEffects, isEmpty);
+      session.updateRenderBox(const Size(320, 180));
+      factory.player.changeDimensions(1280, 720);
+      await Future<void>.delayed(Duration.zero);
+      factory.player.changeDimensions(720, 1280);
+      await Future<void>.delayed(Duration.zero);
+      expect(factory.sizeEffects, ['size 320x180', 'size 320x570']);
+      factory.player.changeDimensions(32, 48);
+      await Future<void>.delayed(Duration.zero);
+      expect(factory.sizeEffects, [
+        'size 320x180',
+        'size 320x570',
+        'size nullxnull',
+      ]);
+    },
+    skip: !Platform.isLinux,
   );
 
   test(
@@ -431,9 +615,67 @@ void main() {
     });
   });
 
+  testWidgets('tile reports physical changes and drops stale generations', (
+    tester,
+  ) async {
+    final factory = _Factory();
+    final session = _TileSession(factory.controller);
+    addTearDown(factory.coordinator.dispose);
+    addTearDown(session.disposeSession);
+
+    Future<void> pumpTile({
+      double width = 320,
+      double height = 180,
+      double ratio = 1,
+    }) => tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: MediaQuery(
+            data: MediaQueryData(devicePixelRatio: ratio),
+            child: SizedBox(
+              width: width,
+              height: height,
+              child: MonitorCameraTile(
+                camera: session.camera,
+                session: session,
+                onTap: () {},
+                onRetry: null,
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+
+    await pumpTile();
+    await pumpTile();
+    expect(session.boxes, [const Size(320, 180)]);
+    await pumpTile(ratio: 2);
+    expect(session.boxes.last, const Size(640, 360));
+    tester.binding.addPostFrameCallback((_) => session.generation++);
+    await pumpTile(width: 180, height: 320, ratio: 2);
+    expect(session.boxes, hasLength(2));
+    await pumpTile(width: 180, height: 320, ratio: 2);
+    await pumpTile(width: 180, height: 320, ratio: 2);
+    expect(session.boxes, [
+      const Size(320, 180),
+      const Size(640, 360),
+      const Size(360, 640),
+    ]);
+
+    session.videoController = _Controller(factory.effects, factory.player);
+    await pumpTile(width: 180, height: 320, ratio: 2);
+    expect(session.boxes, hasLength(4));
+    expect(session.boxes.last, const Size(360, 640));
+    await tester.pumpWidget(const SizedBox());
+  });
+
   testWidgets('focus and Back retain one video and one open per camera', (
     tester,
   ) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(1280, 800);
+    addTearDown(tester.view.reset);
     final cameras = List.generate(
       4,
       (index) => CameraDevice(
@@ -505,18 +747,34 @@ void main() {
     final videos = find.byType(Video, skipOffstage: false);
     final surfaces = videos.evaluate().toList();
     expect(surfaces, hasLength(4));
+    final gridSizes = factories.first.sizeEffects.toList();
+    if (Platform.isLinux) {
+      expect(
+        gridSizes,
+        hasLength(1),
+        reason: factories.first.effects.join(', '),
+      );
+    }
     final focus = Focus.of(surfaces.first);
     focus.requestFocus();
     await tester.pump();
     await tester.sendKeyEvent(LogicalKeyboardKey.enter);
     await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
     expect(find.byType(Video), findsOneWidget);
     expect(videos.evaluate(), orderedEquals(surfaces));
+    if (Platform.isLinux) {
+      expect(factories.first.sizeEffects.last, 'size nullxnull');
+    }
     await tester.binding.handlePopRoute();
     await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
     expect(find.byType(Video), findsNWidgets(4));
     expect(videos.evaluate(), orderedEquals(surfaces));
     expect(focus.hasPrimaryFocus, isTrue);
+    if (Platform.isLinux) {
+      expect(factories.first.sizeEffects.last, gridSizes.single);
+    }
     expect(factories, hasLength(4));
     for (final factory in factories) {
       expect(factory.effects.where((e) => e == 'surface'), hasLength(1));

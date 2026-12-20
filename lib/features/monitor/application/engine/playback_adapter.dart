@@ -27,6 +27,7 @@ abstract interface class PlaybackAdapter {
   Stream<String> get errors;
   Stream<Duration> get positions;
   Stream<bool> get playingEvents;
+  Stream<void> get videoSizeChanges;
   bool get playing;
   bool get buffering;
   bool get completed;
@@ -113,6 +114,11 @@ class LegacyPlaybackAdapter implements PlaybackAdapter {
   Stream<Duration> get positions => player.stream.position;
   @override
   Stream<bool> get playingEvents => player.stream.playing;
+  @override
+  Stream<void> get videoSizeChanges => player.stream.videoParams
+      .map((_) => (width, height))
+      .distinct()
+      .map<void>((_) {});
   @override
   bool get playing => player.state.playing;
   @override
