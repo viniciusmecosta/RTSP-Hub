@@ -47,7 +47,6 @@ VideoOutput::VideoOutput(int64_t handle,
             static_cast<int32_t>(width_.value_or(1)),
             static_cast<int32_t>(height_.value_or(1)));
         surface_manager_->MakeCurrent(true);
-        Resize(width_.value_or(1), height_.value_or(1));
         mpv_opengl_init_params gl_init_params{
             [](auto, auto name) {
               return reinterpret_cast<void*>(eglGetProcAddress(name));
@@ -61,6 +60,7 @@ VideoOutput::VideoOutput(int64_t handle,
         };
         // Create render context.
         if (mpv_render_context_create(&render_context_, handle_, params) == 0) {
+          Resize(width_.value_or(1), height_.value_or(1));
           mpv_render_context_set_update_callback(
               render_context_,
               [](void* context) {
@@ -89,6 +89,7 @@ VideoOutput::VideoOutput(int64_t handle,
         stats.angle_fallback = configuration.enable_hardware_acceleration;
         stats.angle_partial = surface_manager_ != nullptr;
       });
+      surface_manager_.reset(nullptr);
       std::cout << "media_kit: VideoOutput: Using S/W rendering." << std::endl;
       // Allocate a "large enough" buffer ahead of time.
       pixel_buffer_ =
