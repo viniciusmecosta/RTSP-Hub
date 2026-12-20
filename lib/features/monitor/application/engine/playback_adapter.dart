@@ -82,6 +82,7 @@ class LegacyPlaybackAdapter implements PlaybackAdapter {
   VideoController? get videoController => _videoController;
   RtspDecodeBudget? _decodeBudget;
   final _unavailableHealthProperties = <String>{};
+  Future<void>? _closing;
 
   static const _protocolWhitelist = [
     'rtsp',
@@ -161,6 +162,7 @@ class LegacyPlaybackAdapter implements PlaybackAdapter {
       };
       for (final entry in tuning.entries) {
         await backend.setProperty(entry.key, entry.value).timeout(timeout);
+        if (_closing != null) return;
       }
       _decodeBudget = RtspDecodeBudget(
         applySkipFrame: (value) => backend.setProperty(
@@ -340,7 +342,9 @@ class LegacyPlaybackAdapter implements PlaybackAdapter {
   Future<Uint8List?> screenshot() => player.screenshot();
 
   @override
-  Future<void> close() async {
+  Future<void> close() => _closing ??= _disposePlayer();
+
+  Future<void> _disposePlayer() async {
     releaseDecodeBudget();
     try {
       await player.stop().timeout(const Duration(milliseconds: 1800));

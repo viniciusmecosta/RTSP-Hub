@@ -216,6 +216,7 @@ class LegacyMonitorEngine extends MonitorEngine {
       }
       playback.attachSurface();
       notifyListeners();
+      if (generation != _generation || _disposed) return;
       _errorSubscription = playback.errors.listen((message) {
         if (generation != _generation || _disposed) return;
         if (firstFrameRendered.value && playback.playing) return;

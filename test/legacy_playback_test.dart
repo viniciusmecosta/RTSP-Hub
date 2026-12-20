@@ -203,7 +203,7 @@ class _Factory extends LegacyPlayerFactory {
 }
 
 void main() {
-  test('R1 pause during tuning repeats configuration and close', () async {
+  test('R1 pause during tuning stops configuration and closes once', () async {
     final factory = _Factory();
     final session = factory.session();
     final backend = factory.player.backend;
@@ -221,28 +221,14 @@ void main() {
       RtspSession.liveTuningEnabled ? 'set cache' : 'set cache-on-disk',
       'stop',
       'dispose',
-      if (RtspSession.liveTuningEnabled) ...[
-        'set cache-on-disk',
-        'set cache-pause',
-        'set untimed',
-        'set framedrop',
-        'set vd-lavc-fast',
-        'set vd-lavc-skiploopfilter',
-        'set video-latency-hacks',
-        'set rtsp-transport',
-        'set demuxer-lavf-analyzeduration',
-        'set demuxer-readahead-secs',
-        'set demuxer-lavf-o',
-      ],
-      'set aid',
-      'stop',
-      'dispose',
     ]);
   });
 
-  test('R2 pause on surface notification closes the player twice', () async {
+  test('R2 pause on surface notification closes the player once', () async {
     final factory = _Factory();
     final session = factory.session();
+    var subscribed = false;
+    factory.player.stream.errors.onListen = () => subscribed = true;
     late Future<void> pausing;
     session.addListener(() {
       if (session.videoController != null) pausing = session.pause();
@@ -251,14 +237,8 @@ void main() {
     await pausing;
     expect(session.status.value, CameraPlaybackStatus.paused);
     await session.disposeSession();
-    expect(factory.effects, [
-      'create leases=1',
-      'surface',
-      'stop',
-      'dispose',
-      'stop',
-      'dispose',
-    ]);
+    expect(factory.effects, ['create leases=1', 'surface', 'stop', 'dispose']);
+    expect(subscribed, isFalse);
   });
 
   test('non-native diagnostics retain the last native values', () async {
