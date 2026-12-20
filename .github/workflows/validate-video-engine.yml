@@ -379,7 +379,10 @@ jobs:
         shell: bash
         run: |
           flutter config --jdk-dir="$JAVA_HOME_21_X64"
-          sdkmanager 'platforms;android-36' "build-tools;$ANDROID_BUILD_TOOLS_VERSION" "ndk;$ANDROID_NDK_VERSION"
+          sdkmanager="$(find "$ANDROID_HOME/cmdline-tools" -name sdkmanager -type f -print -quit)"
+          test -n "$sdkmanager"
+          yes 2>/dev/null | "$sdkmanager" --licenses >/dev/null || true
+          "$sdkmanager" 'platforms;android-36' "build-tools;$ANDROID_BUILD_TOOLS_VERSION" "ndk;$ANDROID_NDK_VERSION"
           echo "$ANDROID_HOME/ndk/$ANDROID_NDK_VERSION/toolchains/llvm/prebuilt/linux-x86_64/bin" >> "$GITHUB_PATH"
           echo "$ANDROID_HOME/build-tools/$ANDROID_BUILD_TOOLS_VERSION" >> "$GITHUB_PATH"
       - name: Instalar targets Rust e cargo-ndk
