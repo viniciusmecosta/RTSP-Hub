@@ -2714,6 +2714,10 @@ final class _RustSessionEngine extends MonitorEngine {
   }
 
   @override
+  void updateConnectionPriority(int priority) =>
+      _legacy?.updateConnectionPriority(priority);
+
+  @override
   void updateRenderBox(Size physicalSize) {
     if (_disposed || !physicalSize.isFinite || physicalSize.isEmpty) return;
     _renderBox = physicalSize;

@@ -834,6 +834,84 @@ void main() {
       });
     }
 
+    test(
+      'disabled cap preserves legacy preparation FIFO across focus change',
+      () {
+        fakeAsync((async) {
+          final behaviors = {
+            for (var i = 1; i <= 4; i++)
+              'cam-$i': _CameraBehavior('cam-$i', hasSub: false)
+                ..autoFrame = false,
+          };
+          final log = _FleetLog();
+          final controller = MonitorController(
+            flags: const EngineFlags(
+              engine: EngineMode.legacy,
+              openCap: false,
+              deferThumbnails: false,
+            ),
+            clock: () => async.elapsed.inMilliseconds,
+            fallbackLatch: EngineFallbackLatch(),
+            playerFactory: _UriAwarePlayerFactory(behaviors, log),
+            legacyConnectionSpacing: Duration.zero,
+          );
+          final blocker = controller.connectionCoordinator.request();
+          controller.syncLayout(_intent(behaviors, resourceMode: 'light'));
+          async.flushMicrotasks();
+          expect(controller.connectionCoordinator.queuedConnections, 4);
+          controller.syncLayout(
+            _intent(behaviors, resourceMode: 'light', focusedCameraId: 'cam-4'),
+          );
+          async.flushMicrotasks();
+          blocker.ready.then((lease) => lease!.release());
+          async.flushMicrotasks();
+          final order = log.openedUris.keys.toList();
+          controller.dispose();
+          async.elapse(const Duration(seconds: 20));
+          expect(order, ['cam-1', 'cam-2', 'cam-3', 'cam-4']);
+        });
+      },
+    );
+
+    test(
+      'legacy adopted after Rust failure updates focus on queued tickets',
+      () {
+        fakeAsync((async) {
+          final behaviors = {
+            for (var i = 1; i <= 4; i++)
+              'cam-$i': _CameraBehavior('cam-$i', hasSub: false)
+                ..autoFrame = false,
+          };
+          final log = _FleetLog();
+          late FakeEngineBridge bridge;
+          final controller = MonitorController(
+            flags: const EngineFlags(engine: EngineMode.rust, openCap: true),
+            bridgeFactory: ({required clock, required latch}) =>
+                bridge = FakeEngineBridge(latch: latch),
+            clock: () => async.elapsed.inMilliseconds,
+            fallbackLatch: EngineFallbackLatch(),
+            playerFactory: _UriAwarePlayerFactory(behaviors, log),
+            legacyConnectionSpacing: Duration.zero,
+          );
+          controller.syncLayout(_intent(behaviors, resourceMode: 'light'));
+          async.flushMicrotasks();
+          bridge.fail(EngineFallbackReason.stepFailed);
+          async.elapse(const Duration(seconds: 1));
+          expect(controller.connectionCoordinator.queuedOpens, 2);
+          controller.syncLayout(
+            _intent(behaviors, resourceMode: 'light', focusedCameraId: 'cam-4'),
+          );
+          async.elapse(const Duration(seconds: 1));
+          log.deferredPlayers.first.firstFrame.complete();
+          async.elapse(const Duration(milliseconds: 300));
+          final order = log.openedUris.keys.toList();
+          controller.dispose();
+          async.elapse(const Duration(seconds: 20));
+          expect(order, ['cam-1', 'cam-2', 'cam-4']);
+        });
+      },
+    );
+
     test('legacy frees confirmed closes during layout replacement', () {
       fakeAsync((async) {
         final behaviors = {

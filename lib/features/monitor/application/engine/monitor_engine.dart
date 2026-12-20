@@ -388,6 +388,7 @@ class LegacyMonitorEngine extends MonitorEngine {
 
   @override
   void updateConnectionPriority(int priority) {
+    if (connectionCoordinator?.capsOpens != true) return;
     connectionPriority = priority;
     _connectionTicket?.priority = priority;
   }
