@@ -211,11 +211,15 @@ class SessionMetrics {
     );
   }
 
-  void sampleProcess() {
+  void sampleProcess() => _sampleProcess(scheduled: false);
+
+  void _sampleProcess({required bool scheduled}) {
     if (!enabled || _disposed) return;
     final now = _clock();
     final last = _lastProcessAt;
-    if (last != null && now - last < minInterval.inMilliseconds) return;
+    if (!scheduled && last != null && now - last < minInterval.inMilliseconds) {
+      return;
+    }
     _lastProcessAt = now;
     final rss = _residentBytes();
     _emit({
@@ -252,11 +256,13 @@ class SessionMetrics {
       _ticker = null;
       return;
     }
-    _ticker ??= Timer.periodic(minInterval, (_) => _tick());
+    if (_ticker != null) return;
+    _frames.drain();
+    _ticker = Timer.periodic(minInterval, (_) => _tick());
   }
 
   void _tick() {
-    sampleProcess();
+    _sampleProcess(scheduled: true);
     for (final track in _tracks.toList()) {
       track._runSampler();
     }
@@ -342,6 +348,7 @@ class _ActiveTrack extends SessionMetricsTrack {
   SessionPhase phase = SessionPhase.idle;
   Future<void> Function()? _sampler;
   bool _sampling = false;
+  bool _scheduled = false;
   bool _closed = false;
   int _generation = 0;
   int? _requestAt;
@@ -416,11 +423,7 @@ class _ActiveTrack extends SessionMetricsTrack {
   }
 
   @override
-  void textureSized(
-    int generation, {
-    required int width,
-    required int height,
-  }) {
+  void textureSized(int generation, {required int width, required int height}) {
     if (!_current(generation, SessionPhase.live)) return;
     if (_textureBasis == TextureBasis.requested &&
         _textureWidth == width &&
@@ -444,7 +447,13 @@ class _ActiveTrack extends SessionMetricsTrack {
     if (_closed) return;
     final now = _hub._clock();
     final last = _lastSampleAt;
-    if (last != null && now - last < _hub.minInterval.inMilliseconds) return;
+    final scheduled = _scheduled;
+    _scheduled = false;
+    if (!scheduled &&
+        last != null &&
+        now - last < _hub.minInterval.inMilliseconds) {
+      return;
+    }
     _lastSampleAt = now;
     if (_dropsGeneration != probe.generation) {
       _dropsGeneration = probe.generation;
@@ -496,8 +505,12 @@ class _ActiveTrack extends SessionMetricsTrack {
     final sampler = _sampler;
     if (_closed || _sampling || sampler == null) return;
     _sampling = true;
+    _scheduled = true;
     unawaited(
-      sampler().catchError((Object _) {}).whenComplete(() => _sampling = false),
+      sampler().catchError((Object _) {}).whenComplete(() {
+        _sampling = false;
+        _scheduled = false;
+      }),
     );
   }
 

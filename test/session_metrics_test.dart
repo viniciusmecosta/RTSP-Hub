@@ -348,6 +348,55 @@ void main() {
     });
   });
 
+  test('delayed ticks keep the scheduled cadence', () {
+    fakeAsync((async) {
+      var skew = 0;
+      final records = <Map<String, Object>>[];
+      final metrics = SessionMetrics(
+        enabled: true,
+        clock: () => async.elapsed.inMilliseconds + skew,
+        sink: records.add,
+        addTimings: (_) {},
+        removeTimings: (_) {},
+        residentBytes: () => null,
+      );
+      final track = metrics.track();
+      track.bindSampler(() async {
+        track.sample(
+          const SessionProbe(generation: 1, active: true, reconnects: 0),
+        );
+      });
+      async.elapse(const Duration(seconds: 1));
+      skew = 30;
+      async.elapse(const Duration(seconds: 1));
+      skew = 0;
+      async.elapse(const Duration(seconds: 2));
+      Iterable<Object?> times(String kind) => records
+          .where((record) => record['kind'] == kind)
+          .map((record) => record['t_ms']);
+      expect(times('process'), [1000, 2030, 3000, 4000]);
+      expect(times('session'), [1000, 2030, 3000, 4000]);
+      metrics.dispose();
+    });
+  });
+
+  test('frames observed while idle stay out of the next window', () {
+    fakeAsync((async) {
+      final harness = _Harness(async);
+      harness.registered.single([
+        for (var i = 0; i < 5; i++) _frame(buildMicros: 1000, rasterMicros: 1),
+      ]);
+      final track = harness.metrics.track();
+      harness.registered.single([_frame(buildMicros: 2000, rasterMicros: 1)]);
+      async.elapse(const Duration(seconds: 1));
+      final window = harness.kind('process').single;
+      expect(window['frames'], 1);
+      expect(window['ui_p95_ms'], 2.0);
+      track.close();
+      harness.metrics.dispose();
+    });
+  });
+
   test('legacy session records only synthetic ids and allowed fields', () {
     fakeAsync((async) {
       final harness = _Harness(async);
