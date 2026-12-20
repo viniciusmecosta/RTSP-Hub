@@ -15,8 +15,8 @@ use crate::adaptive::{AdaptiveController, RESTORE_SPACING, WARMUP_DURATION};
 use crate::clock::Millis;
 use crate::ids::{Generation, SessionId};
 use crate::policy::{
-    AdmissionProfile, ApplyOutcome, DecodeBudget, DefaultStreamMode, FailureKind, LatencyGuard,
-    PlaybackHealth, RenderSize, SkipFrame, StreamKind, bytes_for, delay_for,
+    AdmissionProfile, ApplyOutcome, ApplyRequest, DecodeBudget, DefaultStreamMode, FailureKind,
+    LatencyGuard, PlaybackHealth, RenderSize, SkipFrame, StreamKind, bytes_for, delay_for,
     upgrades_focused_stream, use_main_stream,
 };
 use crate::scheduler::{
@@ -27,9 +27,9 @@ use crate::session::{
 };
 
 const HIDDEN_TEXTURE_SIDE: u32 = 64;
-const MAX_BUDGET_RETRIES: u8 = 3;
-const BUDGET_RETRY_DELAY: Millis = Millis::new(1_000);
-const MAX_EXPIRED_BUDGET_OPS: usize = 4;
+const BUDGET_BACKOFF_BASE: Millis = Millis::new(1_000);
+const BUDGET_BACKOFF_CAP: Millis = Millis::new(8_000);
+const MAX_EXPIRED_BUDGET_OPS: usize = 8;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Reconcile {
@@ -326,17 +326,16 @@ impl Engine {
                     if !self.adaptive.prefers_sub_stream()
                         && !self.adaptive_downgraded.is_empty()
                         && self.restoring_source.is_none()
-                        && self.sessions.values().any(|session| {
-                            !self.adaptive_downgraded.contains(&session.source)
-                                && matches!(
-                                    session.phase,
-                                    Phase::Queued { .. }
-                                        | Phase::Opening(_)
-                                        | Phase::Closing { .. }
-                                )
-                        })
                     {
-                        self.next_restore_at = later(self.now, RESTORE_SPACING);
+                        self.restoring_source = self
+                            .sessions
+                            .values()
+                            .filter(|session| {
+                                !self.adaptive_downgraded.contains(&session.source)
+                                    && session.is_restoring_stream()
+                            })
+                            .max_by_key(|session| (session.intent.first_slot, session.source))
+                            .map(|session| session.source);
                     }
                 }
             }
@@ -858,7 +857,7 @@ impl Engine {
             budget: DecodeBudget::new(),
             budget_op: None,
             budget_retry_due: None,
-            budget_retries: 0,
+            budget_backoff: 0,
             budget_expired_ops: Vec::new(),
             texture: None,
             hidden_texture_reduced: false,
@@ -868,10 +867,15 @@ impl Engine {
         self.adjust_live(target.session, fx);
     }
 
+    fn reconciles_budget(&self) -> bool {
+        self.config.adaptive || self.adaptive.enabled()
+    }
+
     fn adjust_live(&mut self, id: SessionId, fx: &mut Vec<Effect>) {
         let now = self.now;
         let sized = self.config.sized_textures;
         let reduce_hidden = self.adaptive.reduces_hidden();
+        let reconcile = self.reconciles_budget();
         let Some(session) = self.sessions.get_mut(&id) else {
             return;
         };
@@ -887,25 +891,23 @@ impl Engine {
         } else {
             SkipFrame::NonRef
         };
-        if live.budget.target_skip_frame() != skip_frame {
-            live.budget_retries = 0;
-            live.budget_retry_due = None;
+        expire_budget_if_due(&mut self.next_op, id, generation, live, now, reconcile, fx);
+        let target_changed = live.budget.target_skip_frame() != skip_frame;
+        if target_changed {
+            live.budget_backoff = 0;
         }
-        if let Some(request) = live.budget.set_skip_frame(now, skip_frame) {
-            if let Some((old_op, _, old_value)) = live.budget_op.take() {
-                record_expired_budget_op(&mut live.budget_expired_ops, old_op, old_value);
+        if live.budget.applied_skip_frame() == Some(skip_frame) && !live.budget.is_pending() {
+            live.budget.defer_target(skip_frame);
+            live.budget_backoff = 0;
+        } else if let Some(due) = live.budget_retry_due
+            && now < due
+        {
+            live.budget.defer_target(skip_frame);
+            if target_changed && let Some(capped) = later(now, BUDGET_BACKOFF_BASE) {
+                live.budget_retry_due = Some(due.min(capped));
             }
-            live.budget_retry_due = None;
-            let op = issue(&mut self.next_op);
-            live.budget_op = Some((op, request.token, request.value));
-            fx.push(Effect::SetDecodeBudget(
-                Target {
-                    session: id,
-                    generation,
-                    op,
-                },
-                request.value,
-            ));
+        } else if let Some(request) = live.budget.set_skip_frame(now, skip_frame) {
+            emit_budget_request(&mut self.next_op, id, generation, live, request, fx);
         }
         let hidden_reduced = intent.background && reduce_hidden;
         let effective_box = if hidden_reduced {
@@ -986,6 +988,7 @@ impl Engine {
 
     fn effect_result(&mut self, target: Target, outcome: EffectOutcome, fx: &mut Vec<Effect>) {
         let now = self.now;
+        let reconcile = self.reconciles_budget();
         let Some(session) = self.sessions.get_mut(&target.session) else {
             self.ignored += 1;
             return;
@@ -1006,6 +1009,15 @@ impl Engine {
                 }
             }
             Phase::Live(live) if live.attempt.generation.is_current(target.generation) => {
+                expire_budget_if_due(
+                    &mut self.next_op,
+                    target.session,
+                    target.generation,
+                    live,
+                    now,
+                    reconcile,
+                    fx,
+                );
                 if let Some((op, token, _)) = live.budget_op
                     && op == target.op
                 {
@@ -1015,27 +1027,24 @@ impl Engine {
                         EffectOutcome::Failed(_) => ApplyOutcome::Failed,
                     };
                     if result == ApplyOutcome::Applied {
-                        live.budget_retries = 0;
+                        live.budget_backoff = 0;
                         live.budget_retry_due = None;
                     }
                     if let Some(request) = live.budget.complete(now, token, result) {
-                        live.budget_retry_due = None;
-                        let op = issue(&mut self.next_op);
-                        live.budget_op = Some((op, request.token, request.value));
-                        fx.push(Effect::SetDecodeBudget(
-                            Target {
-                                session: target.session,
-                                generation: target.generation,
-                                op,
-                            },
-                            request.value,
-                        ));
-                    } else if result == ApplyOutcome::Failed
+                        emit_budget_request(
+                            &mut self.next_op,
+                            target.session,
+                            target.generation,
+                            live,
+                            request,
+                            fx,
+                        );
+                    } else if reconcile
+                        && result == ApplyOutcome::Failed
                         && !live.budget.is_pending()
                         && live.budget.applied_skip_frame() != Some(live.budget.target_skip_frame())
-                        && live.budget_retries < MAX_BUDGET_RETRIES
                     {
-                        live.budget_retry_due = later(now, BUDGET_RETRY_DELAY);
+                        schedule_budget_retry(live, now);
                     }
                 } else if let Some(pos) = live
                     .budget_expired_ops
@@ -1044,33 +1053,27 @@ impl Engine {
                 {
                     let (_, expired_value) = live.budget_expired_ops.remove(pos);
                     if outcome == EffectOutcome::Applied {
-                        if let Some(request) = live.budget.note_late_applied(now, expired_value) {
-                            if let Some((old_op, _, old_value)) = live.budget_op.take() {
-                                record_expired_budget_op(
-                                    &mut live.budget_expired_ops,
-                                    old_op,
-                                    old_value,
-                                );
-                            }
-                            live.budget_retry_due = None;
-                            let op = issue(&mut self.next_op);
-                            live.budget_op = Some((op, request.token, request.value));
-                            fx.push(Effect::SetDecodeBudget(
-                                Target {
-                                    session: target.session,
-                                    generation: target.generation,
-                                    op,
-                                },
-                                request.value,
-                            ));
-                        } else if !live.budget.is_pending() {
+                        live.budget.record_late_applied(expired_value);
+                        if !live.budget.is_pending() {
                             live.budget_op = None;
-                            if live.budget.applied_skip_frame()
-                                == Some(live.budget.target_skip_frame())
-                            {
-                                live.budget_retries = 0;
-                                live.budget_retry_due = None;
-                            }
+                        }
+                        let target_skip = live.budget.target_skip_frame();
+                        if live.budget.applied_skip_frame() == Some(target_skip) {
+                            live.budget_backoff = 0;
+                            live.budget_retry_due = None;
+                        } else if reconcile
+                            && !live.budget.is_pending()
+                            && live.budget_retry_due.is_none()
+                            && let Some(request) = live.budget.set_skip_frame(now, target_skip)
+                        {
+                            emit_budget_request(
+                                &mut self.next_op,
+                                target.session,
+                                target.generation,
+                                live,
+                                request,
+                                fx,
+                            );
                         }
                     }
                 }
@@ -1391,6 +1394,7 @@ impl Engine {
 
     fn tick_live(&mut self, id: SessionId, pass: Pass, fx: &mut Vec<Effect>) {
         let now = self.now;
+        let reconcile = self.reconciles_budget();
         let Some(session) = self.sessions.get_mut(&id) else {
             return;
         };
@@ -1411,54 +1415,19 @@ impl Engine {
                 op,
             }));
         }
-        let budget_due = live
-            .budget
-            .next_deadline()
-            .is_some_and(|deadline| pass.reached(deadline, now));
-        if budget_due {
-            if let Some((old_op, _, old_value)) = live.budget_op.take() {
-                record_expired_budget_op(&mut live.budget_expired_ops, old_op, old_value);
-            }
-            if let Some(request) = live.budget.tick(now) {
-                live.budget_retry_due = None;
-                let op = issue(&mut self.next_op);
-                live.budget_op = Some((op, request.token, request.value));
-                fx.push(Effect::SetDecodeBudget(
-                    Target {
-                        session: id,
-                        generation,
-                        op,
-                    },
-                    request.value,
-                ));
-            } else if live.budget.applied_skip_frame() != Some(live.budget.target_skip_frame())
-                && live.budget_retries < MAX_BUDGET_RETRIES
-            {
-                live.budget_retry_due = later(now, BUDGET_RETRY_DELAY);
-            }
-        }
-        let budget_retry_due = live
-            .budget_retry_due
-            .is_some_and(|deadline| pass.reached(deadline, now));
-        if budget_retry_due {
+        expire_budget_if_due(&mut self.next_op, id, generation, live, now, reconcile, fx);
+        if reconcile
+            && live
+                .budget_retry_due
+                .is_some_and(|deadline| pass.reached(deadline, now))
+        {
             live.budget_retry_due = None;
             let target_skip = live.budget.target_skip_frame();
             if !live.budget.is_pending()
                 && live.budget.applied_skip_frame() != Some(target_skip)
-                && live.budget_retries < MAX_BUDGET_RETRIES
                 && let Some(request) = live.budget.set_skip_frame(now, target_skip)
             {
-                live.budget_retries = live.budget_retries.saturating_add(1);
-                let op = issue(&mut self.next_op);
-                live.budget_op = Some((op, request.token, request.value));
-                fx.push(Effect::SetDecodeBudget(
-                    Target {
-                        session: id,
-                        generation,
-                        op,
-                    },
-                    request.value,
-                ));
+                emit_budget_request(&mut self.next_op, id, generation, live, request, fx);
             }
         }
     }
@@ -1484,6 +1453,65 @@ impl Engine {
 
 fn later(now: Millis, delay: Millis) -> Option<Millis> {
     now.get().checked_add(delay.get()).map(Millis::new)
+}
+
+fn budget_retry_delay(step: u8) -> Millis {
+    let shift = u32::from(step.min(3));
+    Millis::new(BUDGET_BACKOFF_BASE.get().saturating_mul(1u64 << shift)).min(BUDGET_BACKOFF_CAP)
+}
+
+fn schedule_budget_retry(live: &mut Live, now: Millis) {
+    let delay = budget_retry_delay(live.budget_backoff);
+    live.budget_backoff = live.budget_backoff.saturating_add(1).min(3);
+    live.budget_retry_due = later(now, delay);
+}
+
+fn emit_budget_request(
+    next_op: &mut u64,
+    id: SessionId,
+    generation: Generation,
+    live: &mut Live,
+    request: ApplyRequest,
+    fx: &mut Vec<Effect>,
+) {
+    live.budget_retry_due = None;
+    let op = issue(next_op);
+    live.budget_op = Some((op, request.token, request.value));
+    fx.push(Effect::SetDecodeBudget(
+        Target {
+            session: id,
+            generation,
+            op,
+        },
+        request.value,
+    ));
+}
+
+fn expire_budget_if_due(
+    next_op: &mut u64,
+    id: SessionId,
+    generation: Generation,
+    live: &mut Live,
+    now: Millis,
+    reconcile: bool,
+    fx: &mut Vec<Effect>,
+) {
+    if !live
+        .budget
+        .next_deadline()
+        .is_some_and(|deadline| deadline <= now)
+    {
+        return;
+    }
+    if let Some((old_op, _, old_value)) = live.budget_op.take() {
+        record_expired_budget_op(&mut live.budget_expired_ops, old_op, old_value);
+    }
+    if let Some(request) = live.budget.tick(now) {
+        emit_budget_request(next_op, id, generation, live, request, fx);
+    } else if reconcile && live.budget.applied_skip_frame() != Some(live.budget.target_skip_frame())
+    {
+        schedule_budget_retry(live, now);
+    }
 }
 
 fn record_expired_budget_op(expired: &mut Vec<(OpId, SkipFrame)>, op: OpId, value: SkipFrame) {

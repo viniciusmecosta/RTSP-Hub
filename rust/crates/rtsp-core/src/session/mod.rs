@@ -138,7 +138,7 @@ pub(crate) struct Live {
     pub budget: DecodeBudget,
     pub budget_op: Option<(OpId, ApplyToken, SkipFrame)>,
     pub budget_retry_due: Option<Millis>,
-    pub budget_retries: u8,
+    pub budget_backoff: u8,
     pub budget_expired_ops: Vec<(OpId, SkipFrame)>,
     pub texture: Option<RenderSize>,
     pub hidden_texture_reduced: bool,
@@ -256,14 +256,15 @@ impl Session {
             Phase::Waiting { due, .. } => Some(*due),
             Phase::Opening(opening) => opening.deadline,
             Phase::Closing { deadline, .. } => *deadline,
-            Phase::Live(live) => [
-                live.budget.next_deadline(),
-                live.budget_retry_due,
-                live.health_due,
-            ]
-            .into_iter()
-            .flatten()
-            .min(),
+            Phase::Live(live) => {
+                let retry_due = live.budget_retry_due.filter(|_| {
+                    live.budget.applied_skip_frame() != Some(live.budget.target_skip_frame())
+                });
+                [live.budget.next_deadline(), retry_due, live.health_due]
+                    .into_iter()
+                    .flatten()
+                    .min()
+            }
             _ => None,
         }
     }

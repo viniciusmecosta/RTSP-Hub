@@ -1453,7 +1453,7 @@ fn late_default_applied_confirmation_after_timeout() {
 }
 
 #[test]
-fn decode_budget_reconciliation_retries_are_bounded() {
+fn decode_budget_reconciliation_uses_capped_exponential_backoff() {
     let mut h = loaded_sized_open_cap(0);
     let quality = LayoutSettings {
         resource_mode: ResourceMode::Quality,
@@ -1465,12 +1465,244 @@ fn decode_budget_reconciliation_retries_are_bounded() {
     let v = h.view(2);
     let start = h.log.len();
     h.now(vec![layout(3, None)]);
-    h.advance_to(30_000);
-    let attempts = h.log[start..]
+    h.advance_to(35_000);
+    let times: Vec<u64> = h.log[start..]
         .iter()
-        .filter(|(_, e)| {
+        .filter_map(|(at, e)| {
             matches!(e, Effect::SetDecodeBudget(t, SkipFrame::Default) if t.session == v.session)
+                .then_some(*at)
         })
-        .count();
-    assert_eq!(attempts, 4);
+        .collect();
+    assert_eq!(times, vec![6_000, 7_750, 10_500, 15_250, 24_000, 32_750]);
+}
+
+fn check_late_confirmation(at: u64, tick: bool) {
+    let mut h = loaded_sized_open_cap(0);
+    let quality = LayoutSettings {
+        resource_mode: ResourceMode::Quality,
+        ..Default::default()
+    };
+    let layout = |rev, focus| layout_with(rev, quality, (1..=3).map(slot).collect(), focus);
+    h.now(vec![layout(2, Some(1))]);
+    h.pump(6_000, |_| Reply::Live);
+    let v = h.view(2);
+    let fx = h.now(vec![layout(3, None)]);
+    let t = fx
+        .iter()
+        .find_map(|e| match e {
+            Effect::SetDecodeBudget(t, SkipFrame::Default) if t.session == v.session => Some(*t),
+            _ => None,
+        })
+        .unwrap();
+    if tick {
+        h.advance_to(at);
+    }
+    h.send(at, vec![Input::EffectResult(t, EffectOutcome::Applied)]);
+    for i in 1..=12 {
+        h.send(
+            5_000 * i + 4_000,
+            vec![Input::Metrics(MetricsSample {
+                session: Some((t.session, t.generation)),
+                sample: drops(25, 125),
+            })],
+        );
+        h.pump(5_000 * i + 5_000, |_| Reply::Live);
+    }
+    assert_ne!(h.state().adaptive.step, AdaptiveStep::None);
+}
+
+#[test]
+fn late_default_applied_at_and_after_timeout_without_prior_tick() {
+    check_late_confirmation(6_749, false);
+    check_late_confirmation(6_750, false);
+    check_late_confirmation(7_000, false);
+    check_late_confirmation(7_000, true);
+}
+
+#[test]
+fn adaptive_disabled_from_creation_does_not_retry_decode_budget() {
+    let mut h = Harness::standard();
+    let fx = h.send(0, vec![layout(1, &[1], None)]);
+    let open = open_for(&fx, 1);
+    live(&mut h, &open);
+    h.advance_to(10_000);
+    let times: Vec<u64> = h
+        .log
+        .iter()
+        .filter_map(|(t, e)| matches!(e, Effect::SetDecodeBudget(..)).then_some(*t))
+        .collect();
+    assert_eq!(times.len(), 1);
+}
+
+#[test]
+fn resume_waits_for_slow_close_and_spaces_from_first_frame() {
+    let mut h = loaded_sized_open_cap(15);
+    h.pump(83_000, |_| Reply::Live);
+    h.now(vec![Input::SetAdaptive { enabled: false }]);
+    h.pump(84_000, |_| Reply::Live);
+    assert!(h.view(1).ready);
+    assert_eq!(h.view(1).stream, StreamKind::Main);
+    let closed = closes(&h.now(vec![Input::Lifecycle { active: false }]));
+    let start = h.log.len();
+    h.send(85_000, vec![Input::Lifecycle { active: true }]);
+    h.send(86_500, closed.into_iter().map(Input::Closed).collect());
+    h.pump(96_000, |_| Reply::Live);
+    let times: Vec<(u64, u64)> = h.log[start..]
+        .iter()
+        .filter_map(|(t, e)| match e {
+            Effect::Open(cmd) => Some((*t, cmd.source.get())),
+            _ => None,
+        })
+        .collect();
+    assert!((1..=3).all(|i| h.view(i).ready));
+    assert_eq!(times.len(), 3);
+    assert!(times.windows(2).all(|p| p[1].0 - p[0].0 >= 2_000));
+}
+
+#[test]
+fn resume_holds_remaining_restorations_while_first_open_is_silent() {
+    let mut h = loaded_sized_open_cap(15);
+    h.pump(83_000, |_| Reply::Live);
+    h.now(vec![Input::SetAdaptive { enabled: false }]);
+    h.pump(84_000, |_| Reply::Live);
+    h.now(vec![Input::Lifecycle { active: false }]);
+    h.pump(85_000, |_| Reply::Live);
+    let start = h.log.len();
+    h.now(vec![Input::Lifecycle { active: true }]);
+    h.pump(88_000, |_| Reply::Silent);
+    let times: Vec<(u64, u64)> = h.log[start..]
+        .iter()
+        .filter_map(|(t, e)| match e {
+            Effect::Open(cmd) => Some((*t, cmd.source.get())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(times.len(), 1);
+}
+
+#[test]
+fn old_generation_budget_result_is_ignored_and_focus_opens_first() {
+    let mut h = loaded_sized_open_cap(3);
+    let quality = LayoutSettings {
+        resource_mode: ResourceMode::Quality,
+        ..Default::default()
+    };
+    let fx = h.now(vec![layout_with(
+        2,
+        quality,
+        (1..=3).map(slot).collect(),
+        Some(1),
+    )]);
+    let old = fx
+        .iter()
+        .find_map(|e| match e {
+            Effect::SetDecodeBudget(t, SkipFrame::NonRef) => Some(*t),
+            _ => None,
+        })
+        .unwrap();
+    h.advance_to(21_000);
+    h.now(vec![Input::Lifecycle { active: false }]);
+    h.pump(22_000, |_| Reply::Live);
+    let fx = h.now(vec![
+        layout_with(3, quality, (1..=3).map(slot).collect(), Some(3)),
+        Input::Lifecycle { active: true },
+    ]);
+    assert_eq!(opens(&fx)[0].source, source(3));
+    h.pump(25_000, |_| Reply::Live);
+    assert_ne!(h.view(2).generation, old.generation);
+    let fx = h.now(vec![Input::EffectResult(old, EffectOutcome::Applied)]);
+    assert!(fx.is_empty());
+    assert!((1..=3).all(|i| h.view(i).ready));
+}
+
+#[test]
+fn resize_and_target_bursts_during_rejections_coalesce_to_single_write() {
+    let mut h = loaded_sized_open_cap(0);
+    let quality = LayoutSettings {
+        resource_mode: ResourceMode::Quality,
+        ..Default::default()
+    };
+    h.now(vec![layout_with(
+        2,
+        quality,
+        (1..=3).map(slot).collect(),
+        Some(1),
+    )]);
+    h.pump(6_000, |_| Reply::Live);
+    let v = h.view(2);
+    let start = h.log.len();
+    for i in 0..20u32 {
+        let event = if i == 0 {
+            layout_with(3, quality, (1..=3).map(slot).collect(), None)
+        } else {
+            Input::Resize {
+                slot: 1,
+                width: 640 + i * 2,
+                height: 360,
+            }
+        };
+        let fx = h.send(6_000 + u64::from(i) * 20, vec![event]);
+        let rejected = fx
+            .iter()
+            .filter_map(|e| match e {
+                Effect::SetDecodeBudget(t, _) if t.session == v.session => Some(
+                    Input::EffectResult(*t, EffectOutcome::Failed(EffectError::Rejected)),
+                ),
+                Effect::SetDecodeBudget(t, _) => {
+                    Some(Input::EffectResult(*t, EffectOutcome::Applied))
+                }
+                _ => None,
+            })
+            .collect();
+        h.now(rejected);
+    }
+    let times: Vec<u64> = h.log[start..]
+        .iter()
+        .filter_map(|(at, e)| {
+            matches!(e, Effect::SetDecodeBudget(t, _) if t.session == v.session).then_some(*at)
+        })
+        .collect();
+    assert_eq!(times.len(), 1);
+
+    let burst_start = h.log.len();
+    for i in 1..=20u64 {
+        let focus = if i % 2 == 1 { Some(1) } else { None };
+        let fx = h.send(
+            6_400 + i * 20,
+            vec![layout_with(
+                3 + i,
+                quality,
+                (1..=3).map(slot).collect(),
+                focus,
+            )],
+        );
+        let rejected: Vec<Input> = fx
+            .iter()
+            .filter_map(|e| match e {
+                Effect::SetDecodeBudget(t, _) if t.session == v.session => Some(
+                    Input::EffectResult(*t, EffectOutcome::Failed(EffectError::Rejected)),
+                ),
+                Effect::SetDecodeBudget(t, _) => {
+                    Some(Input::EffectResult(*t, EffectOutcome::Applied))
+                }
+                _ => None,
+            })
+            .collect();
+        if !rejected.is_empty() {
+            h.now(rejected);
+        }
+    }
+    let burst_writes: Vec<SkipFrame> = h.log[burst_start..]
+        .iter()
+        .filter_map(|(_, e)| match e {
+            Effect::SetDecodeBudget(t, skip) if t.session == v.session => Some(*skip),
+            _ => None,
+        })
+        .collect();
+    assert!(burst_writes.is_empty());
+    let after_cooldown = h.advance_to(7_500);
+    assert!(after_cooldown.iter().any(|e| matches!(
+        e,
+        Effect::SetDecodeBudget(t, SkipFrame::Default) if t.session == v.session
+    )));
 }

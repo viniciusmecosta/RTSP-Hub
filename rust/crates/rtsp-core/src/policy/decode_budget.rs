@@ -149,24 +149,27 @@ impl DecodeBudget {
         self.start_waiting(now)
     }
 
-    pub fn note_late_applied(&mut self, now: Millis, value: SkipFrame) -> Option<ApplyRequest> {
+    pub fn defer_target(&mut self, target: SkipFrame) {
         if self.disposed {
-            return None;
+            return;
         }
-        let now = self.observe(now);
-        let started = self.expire(now);
+        self.target = target;
+        if self.in_flight.is_some() {
+            self.waiting = Some(target);
+        }
+    }
+
+    pub fn record_late_applied(&mut self, value: SkipFrame) {
+        if self.disposed {
+            return;
+        }
         self.applied = Some(value);
-        if self.target == value && self.waiting.is_none() {
-            if self.in_flight.is_some_and(|flight| flight.target == value) {
-                self.in_flight = None;
-            }
-            return started;
+        if self.target == value
+            && self.waiting.is_none()
+            && self.in_flight.is_some_and(|flight| flight.target == value)
+        {
+            self.in_flight = None;
         }
-        if self.in_flight.is_none() && self.waiting.is_none() && self.target != value {
-            self.waiting = Some(self.target);
-            return self.start_waiting(now);
-        }
-        started
     }
 
     pub fn dispose(&mut self) {
