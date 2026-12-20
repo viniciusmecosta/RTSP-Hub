@@ -12,6 +12,13 @@ import '../../../features/camera_catalog/domain/camera_device.dart';
 import '../../camera_catalog/presentation/camera_picker.dart';
 import '../../../features/layouts/domain/layout_preset.dart';
 import '../application/diagnostics/session_metrics.dart';
+import '../application/engine/bridge/engine_bridge.dart';
+import '../application/engine/bridge/engine_envelope.dart';
+import '../application/engine/engine_diagnostics.dart';
+import '../application/engine/engine_flags.dart';
+import '../application/engine/legacy_player_factory.dart';
+import '../application/engine/monitor_controller.dart';
+import '../application/engine/shadow_monitor.dart';
 import '../application/rtsp_session.dart';
 import '../application/rtsp_connection_coordinator.dart';
 import '../domain/stream_selection_policy.dart';
@@ -20,16 +27,15 @@ import '../../../shared/platform/device_environment.dart';
 import 'widgets/monitor_camera_tile.dart';
 import 'widgets/monitor_camera_viewport.dart';
 
-typedef MonitorSessionFactory =
-    RtspSession Function({
-      required CameraDevice camera,
-      required String? password,
-      required int defaultPort,
-      required int bufferMs,
-      required bool useMainStream,
-      required RtspConnectionCoordinator connectionCoordinator,
-      required int connectionPriority,
-    });
+typedef MonitorSessionFactory = RtspSession Function({
+  required CameraDevice camera,
+  required String? password,
+  required int defaultPort,
+  required int bufferMs,
+  required bool useMainStream,
+  required RtspConnectionCoordinator connectionCoordinator,
+  required int connectionPriority,
+});
 
 class MonitorPage extends StatefulWidget {
   const MonitorPage({
@@ -39,6 +45,13 @@ class MonitorPage extends StatefulWidget {
     this.sessionFactory = RtspSession.new,
     this.now = DateTime.now,
     this.metricsFactory = SessionMetrics.fromEnvironment,
+    this.engineFlags,
+    this.bridgeFactory,
+    this.playerFactory = const LegacyPlayerFactory(),
+    this.engineClock,
+    this.fallbackLatch,
+    this.shadowMonitors,
+    this.onDiagnostics,
     super.key,
   });
 
@@ -48,16 +61,22 @@ class MonitorPage extends StatefulWidget {
   final MonitorSessionFactory sessionFactory;
   final DateTime Function() now;
   final SessionMetrics Function() metricsFactory;
+  final EngineFlags? engineFlags;
+  final EngineBridgeBuilder? bridgeFactory;
+  final LegacyPlayerFactory playerFactory;
+  final EngineClock? engineClock;
+  final EngineFallbackLatch? fallbackLatch;
+  final ShadowMonitors? shadowMonitors;
+  final ValueChanged<MonitorEngineDiagnostics>? onDiagnostics;
 
   @override
   State<MonitorPage> createState() => _MonitorPageState();
 }
 
 class _MonitorPageState extends State<MonitorPage> with WidgetsBindingObserver {
-  final Map<String, RtspSession> _sessions = {};
   final Set<String> _snapshotAttempts = {};
-  final _connections = RtspConnectionCoordinator();
   late final SessionMetrics _metrics;
+  late final MonitorController _controller;
   final _toolbarFocus = FocusNode(
     debugLabel: 'Monitor toolbar',
     skipTraversal: true,
@@ -73,21 +92,69 @@ class _MonitorPageState extends State<MonitorPage> with WidgetsBindingObserver {
   bool get _showControls => _controlsVisible.value;
   bool _showDiagnostics = false;
   String? _focusedCameraId;
-  int _generation = 0;
   bool _restoreMonitorPage = true;
   String? _lastLayoutId;
   bool _appActive = true;
   bool _refreshingDiagnostics = false;
-  Future<void> _pendingTeardown = Future.value();
+  bool _inDependencies = false;
 
   @override
   void initState() {
     super.initState();
     _metrics = widget.metricsFactory();
+    final customFactory = !identical(widget.sessionFactory, RtspSession.new);
+    _controller = MonitorController(
+      flags: widget.engineFlags,
+      bridgeFactory: widget.bridgeFactory,
+      clock: widget.engineClock,
+      fallbackLatch: widget.fallbackLatch,
+      playerFactory: widget.playerFactory,
+      shadowMonitors: widget.shadowMonitors,
+      legacySessionBuilder: customFactory
+          ? ({
+              required camera,
+              required password,
+              required defaultPort,
+              required bufferMs,
+              required useMainStream,
+              required connectionCoordinator,
+              required connectionPriority,
+              shadowMonitors,
+              shadowLayout,
+            }) => widget.sessionFactory(
+              camera: camera,
+              password: password,
+              defaultPort: defaultPort,
+              bufferMs: bufferMs,
+              useMainStream: useMainStream,
+              connectionCoordinator: connectionCoordinator,
+              connectionPriority: connectionPriority,
+            )
+          : null,
+      metricsTrackFactory: _metrics.track,
+      onSessionsChanged: _onSessionsChanged,
+      onDiagnosticsChanged: widget.onDiagnostics,
+    );
     WidgetsBinding.instance.addObserver(this);
     _lastInteraction = widget.now();
     _controlsVisible.addListener(_syncSystemUiMode);
     _syncSystemUiMode();
+  }
+
+  void _onSessionsChanged() {
+    if (!mounted) return;
+    _bindPendingSnapshots();
+    if (!_inDependencies) setState(() {});
+  }
+
+  void _bindPendingSnapshots() {
+    if (!mounted) return;
+    final store = AppScope.of(context);
+    final cameraById = {for (final camera in store.cameras) camera.id: camera};
+    for (final entry in _controller.sessions.entries) {
+      final camera = cameraById[entry.key];
+      if (camera != null) _captureFirstSnapshot(camera, entry.value);
+    }
   }
 
   void _syncSystemUiMode() {
@@ -120,12 +187,9 @@ class _MonitorPageState extends State<MonitorPage> with WidgetsBindingObserver {
         state == AppLifecycleState.detached) {
       if (!_appActive) return;
       _appActive = false;
-      ++_generation;
       _diagnosticTimer?.cancel();
       _controlsTimer?.cancel();
-      final sessions = _sessions.values.toList();
-      _sessions.clear();
-      unawaited(_releaseSessions(sessions));
+      _controller.setLifecycleActive(false);
       if (mounted) setState(() {});
     }
   }
@@ -133,13 +197,17 @@ class _MonitorPageState extends State<MonitorPage> with WidgetsBindingObserver {
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    _syncSessions();
+    _inDependencies = true;
+    try {
+      unawaited(_syncSessions());
+    } finally {
+      _inDependencies = false;
+    }
   }
 
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
-    ++_generation;
     _controlsTimer?.cancel();
     _diagnosticTimer?.cancel();
     _controlsVisible.removeListener(_syncSystemUiMode);
@@ -151,30 +219,15 @@ class _MonitorPageState extends State<MonitorPage> with WidgetsBindingObserver {
     _diagnosticTick.dispose();
     _controlsVisible.dispose();
     _toolbarFocus.dispose();
-    unawaited(_releaseSessions(_sessions.values.toList()));
-    _sessions.clear();
-    _connections.dispose();
+    unawaited(_controller.dispose());
     _metrics.dispose();
     super.dispose();
   }
 
   Future<void> _syncSessions() async {
-    if (!_appActive || !mounted) return;
-    final generation = ++_generation;
-    await _pendingTeardown;
-    if (!_appActive || !mounted || generation != _generation) return;
+    if (!mounted) return;
     final store = AppScope.of(context);
     final television = DeviceEnvironmentScope.of(context).isTelevision;
-    _connections.configure(
-      maxConcurrent: television || store.config.resourceMode == 'light' ? 1 : 2,
-      spacing: Duration(
-        milliseconds: television
-            ? 400
-            : store.config.resourceMode == 'light'
-            ? 300
-            : 180,
-      ),
-    );
     final ids = store.config.slotCameraIds;
     final cameraById = {for (final camera in store.cameras) camera.id: camera};
     if (_restoreMonitorPage) {
@@ -199,89 +252,78 @@ class _MonitorPageState extends State<MonitorPage> with WidgetsBindingObserver {
     final start = _page * pageSize;
     final end = (start + pageSize).clamp(0, ids.length);
     final pageSlots = ids.sublist(start, end);
-    final visibleIds = pageSlots
-        .asMap()
-        .entries
-        .where(
-          (entry) =>
-              !store.config.simpleMode ||
-              _viewportSlots == null ||
-              _viewportSlots!.contains(start + entry.key),
-        )
-        .map((entry) => entry.value)
-        .whereType<String>()
-        .where(cameraById.containsKey)
-        .toSet();
     if (_focusedCameraId != null && !pageSlots.contains(_focusedCameraId)) {
       _focusedCameraId = null;
     }
-    _syncBackgroundSessions();
-    final staleSessions = <RtspSession>[];
-    for (final id in _sessions.keys.toList()) {
-      if (!visibleIds.contains(id)) {
-        final old = _sessions.remove(id);
-        if (old != null) staleSessions.add(old);
-      }
-    }
-    await _releaseSessions(staleSessions);
-    if (!mounted || generation != _generation) return;
+    if (!_appActive && !_controller.isRustActive) return;
+
+    final slots = <MonitorSlotIntent>[];
     for (var index = start; index < end; index++) {
       final id = ids[index];
       if (id == null) continue;
-      if (!visibleIds.contains(id)) continue;
       final camera = cameraById[id];
       if (camera == null) continue;
-      final secret = await store.passwordFor(camera);
-      if (!mounted || generation != _generation) return;
       final effectiveCamera = store.resolveCamera(camera);
-      final existing = _sessions[id];
-      final mainStream = StreamSelectionPolicy.useMainStream(
-        resourceMode: store.config.resourceMode,
-        defaultStreamMode: store.config.simpleMode
-            ? 'sub'
-            : store.config.defaultStreamMode,
-        focused: store.config.simpleMode && _focusedCameraId == id,
-        manualChoice: store.config.simpleMode ? null : _mainStreams,
-        hasSubStream: effectiveCamera.activeChannel?.sub != null,
-        upgradeFocusedStream: StreamSelectionPolicy.upgradesFocusedStream(
-          resourceMode: store.config.resourceMode,
-          desktop: _desktop,
+      final visible =
+          !store.config.simpleMode ||
+          _viewportSlots == null ||
+          _viewportSlots!.contains(index);
+      slots.add(
+        MonitorSlotIntent(
+          camera: effectiveCamera,
+          rawCamera: camera,
+          visible: visible,
+          hasSubStream: effectiveCamera.activeChannel?.sub != null,
         ),
       );
-      if (existing != null &&
-          _sameCamera(existing.camera, effectiveCamera) &&
-          existing.password == secret &&
-          existing.defaultPort == store.config.defaultPort &&
-          existing.bufferMs == store.config.bufferMs &&
-          existing.useMainStream == mainStream) {
-        continue;
-      }
-      if (existing != null) {
-        _sessions.remove(id);
-        await _releaseSessions([existing]);
-        if (!mounted || generation != _generation || !_appActive) return;
-      }
-      final session = widget.sessionFactory(
-        camera: effectiveCamera,
-        password: secret,
-        defaultPort: store.config.defaultPort,
-        bufferMs: store.config.bufferMs,
-        useMainStream: mainStream,
-        connectionCoordinator: _connections,
-        connectionPriority: _focusedCameraId == id ? 10 : 0,
-      );
-      _sessions[id] = session;
-      session.attachMetrics(_metrics.track());
-      unawaited(
-        session.setBackground(
-          _focusedCameraId != null && _focusedCameraId != id,
-        ),
-      );
-      _captureFirstSnapshot(camera, session);
-      setState(() {});
-      unawaited(session.start());
     }
-    if (mounted) setState(() {});
+
+    final intent = MonitorLayoutIntent(
+      slots: slots,
+      focusedCameraId: _focusedCameraId,
+      simpleMode: store.config.simpleMode,
+      resourceMode: store.config.resourceMode,
+      defaultStreamMode: store.config.defaultStreamMode,
+      manualMainStream: _mainStreams,
+      bufferMs: store.config.bufferMs,
+      defaultPort: store.config.defaultPort,
+      television: television,
+      desktop: _desktop,
+      liveTuning: _desktop || television,
+      active: _appActive,
+      resolveOpen: _resolveOpen,
+    );
+    await _controller.syncLayout(intent);
+    if (mounted) _bindPendingSnapshots();
+  }
+
+  Future<ResolvedCameraOpen> _resolveOpen(String cameraId) async {
+    if (!mounted) {
+      return const ResolvedCameraFailed(EngineEffectOutcome.rejected);
+    }
+    final currentStore = AppScope.of(context);
+    final raw = currentStore.cameras
+        .where((item) => item.id == cameraId)
+        .firstOrNull;
+    if (raw == null) {
+      return const ResolvedCameraFailed(EngineEffectOutcome.missingConfig);
+    }
+    final secret = await currentStore.passwordFor(raw);
+    if (!mounted) {
+      return const ResolvedCameraFailed(EngineEffectOutcome.rejected);
+    }
+    final latestStore = AppScope.of(context);
+    final latestRaw = latestStore.cameras
+        .where((item) => item.id == cameraId)
+        .firstOrNull;
+    if (latestRaw == null) {
+      return const ResolvedCameraFailed(EngineEffectOutcome.missingConfig);
+    }
+    return ResolvedCameraReady(
+      camera: latestStore.resolveCamera(latestRaw),
+      password: secret,
+      defaultPort: latestStore.config.defaultPort,
+    );
   }
 
   void _captureFirstSnapshot(CameraDevice camera, RtspSession session) {
@@ -302,7 +344,7 @@ class _MonitorPageState extends State<MonitorPage> with WidgetsBindingObserver {
     final store = AppScope.of(context);
     try {
       await Future<void>.delayed(const Duration(milliseconds: 600));
-      if (!mounted || _sessions[cameraId] != session) {
+      if (!mounted || _controller.sessionFor(cameraId) != session) {
         _snapshotAttempts.remove(cameraId);
         return;
       }
@@ -340,31 +382,6 @@ class _MonitorPageState extends State<MonitorPage> with WidgetsBindingObserver {
     } on Object {
       _snapshotAttempts.remove(cameraId);
     }
-  }
-
-  Future<void> _releaseSessions(List<RtspSession> sessions) {
-    if (sessions.isEmpty) return _pendingTeardown;
-    final previous = _pendingTeardown;
-    final pending = () async {
-      await previous;
-      await Future.wait(sessions.map((session) => session.disposeSession()));
-    }();
-    _pendingTeardown = pending;
-    return pending;
-  }
-
-  bool _sameCamera(CameraDevice left, CameraDevice right) {
-    return left.id == right.id &&
-        left.name == right.name &&
-        left.host == right.host &&
-        left.port == right.port &&
-        left.username == right.username &&
-        left.mainPath == right.mainPath &&
-        left.subPath == right.subPath &&
-        left.selectedPath == right.selectedPath &&
-        left.selectedChannelId == right.selectedChannelId &&
-        listEquals(left.channels, right.channels) &&
-        left.useGlobalCredentials == right.useGlobalCredentials;
   }
 
   Future<void> _toggleWindowFullscreen() async {
@@ -469,9 +486,8 @@ class _MonitorPageState extends State<MonitorPage> with WidgetsBindingObserver {
                 (item) => item.id == layout.id,
               );
               unawaited(
-                AppScope.of(
-                  context,
-                ).setLayout(layouts[(current + 1) % layouts.length].id),
+                AppScope.of(context)
+                    .setLayout(layouts[(current + 1) % layouts.length].id),
               );
               return KeyEventResult.handled;
             }
@@ -506,8 +522,7 @@ class _MonitorPageState extends State<MonitorPage> with WidgetsBindingObserver {
                               mainAxisSize: MainAxisSize.min,
                               children: [
                                 const MonitorEmptyView(
-                                  message:
-                                      'Adicione sua primeira câmera para ver a imagem aqui.',
+                                  message: 'Adicione sua primeira câmera para ver a imagem aqui.',
                                 ),
                                 FilledButton.icon(
                                   onPressed: widget.onConfigure,
@@ -519,8 +534,7 @@ class _MonitorPageState extends State<MonitorPage> with WidgetsBindingObserver {
                           )
                         : visibleCount == 0
                         ? const MonitorEmptyView(
-                            message:
-                                'A grade está vazia. Associe câmeras em Layouts.',
+                            message: 'A grade está vazia. Associe câmeras em Layouts.',
                           )
                         : MonitorCameraViewport(
                             layout: layout,
@@ -595,7 +609,7 @@ class _MonitorPageState extends State<MonitorPage> with WidgetsBindingObserver {
     final store = AppScope.of(context);
     final id = slots[slotIndex];
     final camera = id == null ? null : cameraById[id];
-    final session = id == null ? null : _sessions[id];
+    final session = id == null ? null : _controller.sessionFor(id);
     return MonitorCameraTile(
       key: ValueKey('monitor-camera-slot-$slotIndex'),
       camera: camera,
@@ -737,7 +751,7 @@ class _MonitorPageState extends State<MonitorPage> with WidgetsBindingObserver {
 
   Widget _diagnosticCamera(AppStore store, String id, int index) {
     final camera = store.cameras.where((item) => item.id == id).firstOrNull;
-    final session = _sessions[id];
+    final session = _controller.sessionFor(id);
     if (camera == null) return const SizedBox.shrink();
     if (session == null) {
       return _diagnosticRow(
@@ -826,13 +840,7 @@ class _MonitorPageState extends State<MonitorPage> with WidgetsBindingObserver {
       );
 
   void _syncBackgroundSessions() {
-    for (final entry in _sessions.entries) {
-      unawaited(
-        entry.value.setBackground(
-          _focusedCameraId != null && entry.key != _focusedCameraId,
-        ),
-      );
-    }
+    _controller.updateFocus(_focusedCameraId);
   }
 
   void _handleBack() {
@@ -896,9 +904,7 @@ class _MonitorPageState extends State<MonitorPage> with WidgetsBindingObserver {
     if (_refreshingDiagnostics || !_appActive || !mounted) return;
     _refreshingDiagnostics = true;
     try {
-      await Future.wait(
-        _sessions.values.map((session) => session.refreshDiagnostics()),
-      );
+      await _controller.refreshDiagnostics();
       if (mounted && _appActive && _showDiagnostics) {
         _diagnosticTick.value++;
       }
@@ -1261,11 +1267,9 @@ class _MonitorPageState extends State<MonitorPage> with WidgetsBindingObserver {
   }
 
   Future<void> _restartSessions() async {
-    ++_generation;
-    final oldSessions = _sessions.values.toList();
-    _sessions.clear();
-    setState(() {});
-    await _releaseSessions(oldSessions);
+    if (!_controller.isRustActive) {
+      await _controller.clearLegacySessions();
+    }
     if (mounted && _appActive) await _syncSessions();
   }
 

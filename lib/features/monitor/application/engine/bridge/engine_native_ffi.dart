@@ -57,6 +57,23 @@ final class EngineLibraryLoader {
   final DynamicLibrary Function(String path) open;
   final bool Function(String path) exists;
 
+  EngineFallbackReason? preflightReason() {
+    final platform = this.platform;
+    if (platform == null || candidates.isEmpty) {
+      return EngineFallbackReason.unsupportedPlatform;
+    }
+    for (final candidate in candidates) {
+      if (EngineLibraryLocator.allowsSystemLookup(platform, candidate)) {
+        return null;
+      }
+      if (EngineLibraryLocator.isAbsolute(platform, candidate) &&
+          exists(candidate)) {
+        return null;
+      }
+    }
+    return EngineFallbackReason.libraryMissing;
+  }
+
   DynamicLibrary load() {
     final platform = this.platform;
     if (platform == null || candidates.isEmpty) {

@@ -11,6 +11,7 @@ import '../../domain/rtsp_render_size.dart';
 import '../diagnostics/session_metrics.dart';
 import '../rtsp_decode_budget.dart';
 import 'legacy_player_factory.dart';
+import 'native_player_properties.dart';
 import 'windows_video_queue.dart';
 
 typedef HealthSample = ({double? videoPts, double? inputBytesPerSecond});
@@ -47,6 +48,7 @@ abstract interface class PlaybackAdapter {
     required VoidCallback onSignal,
   });
   Future<void> setDecodeBudget(bool background);
+  Future<bool> applyDecodeBudget(String skipFrame);
   void releaseDecodeBudget();
   Future<void> setTextureSize(RtspRenderSize? size);
   Future<HealthSample> probeHealth();
@@ -63,7 +65,7 @@ class LegacyPlaybackAdapter implements PlaybackAdapter {
   LegacyPlaybackAdapter({
     required this.factory,
     required this.resolveStream,
-    required this.timeout,
+    this.timeout = const Duration(seconds: 8),
     required int bufferSize,
     WindowsVideoQueue? windowsQueue,
   }) : _windowsQueue = windowsQueue ?? WindowsVideoQueue.current,
@@ -78,7 +80,7 @@ class LegacyPlaybackAdapter implements PlaybackAdapter {
 
   final LegacyPlayerFactory factory;
   final Uri Function() resolveStream;
-  final Duration timeout;
+  final Duration? timeout;
   final WindowsVideoQueue _windowsQueue;
   @override
   final Player player;
@@ -162,7 +164,7 @@ class LegacyPlaybackAdapter implements PlaybackAdapter {
   @override
   Future<void> prepare({required bool liveTuning}) async {
     final backend = player.platform;
-    if (backend is NativePlayer) {
+    if (backend != null && isNativePlayerBackend(backend)) {
       if (WindowsVideoQueue.supported) {
         await _windowsQueue.ensureConfigured();
         if (_closing != null) return;
@@ -175,11 +177,14 @@ class LegacyPlaybackAdapter implements PlaybackAdapter {
         'aid': 'no',
       };
       for (final entry in tuning.entries) {
-        await backend.setProperty(entry.key, entry.value).timeout(timeout);
+        final call = setNativePlayerProperty(backend, entry.key, entry.value);
+        final limit = timeout;
+        await (limit == null ? call : call.timeout(limit));
         if (_closing != null) return;
       }
       _decodeBudget = RtspDecodeBudget(
-        applySkipFrame: (value) => backend.setProperty(
+        applySkipFrame: (value) => setNativePlayerProperty(
+          backend,
           'vd-lavc-skipframe',
           value,
           waitForInitialization: false,
@@ -246,6 +251,27 @@ class LegacyPlaybackAdapter implements PlaybackAdapter {
       _decodeBudget?.setBackground(background) ?? Future.value();
 
   @override
+  Future<bool> applyDecodeBudget(String skipFrame) async {
+    final backend = player.platform;
+    if (backend == null ||
+        !isNativePlayerBackend(backend) ||
+        _closing != null) {
+      return true;
+    }
+    try {
+      await setNativePlayerProperty(
+        backend,
+        'vd-lavc-skipframe',
+        skipFrame,
+        waitForInitialization: false,
+      );
+      return true;
+    } on Object {
+      return false;
+    }
+  }
+
+  @override
   void releaseDecodeBudget() {
     _decodeBudget?.dispose();
     _decodeBudget = null;
@@ -259,14 +285,16 @@ class LegacyPlaybackAdapter implements PlaybackAdapter {
   Future<HealthSample> probeHealth() async {
     final backend = player.platform;
     Future<double?> property(String name) async {
-      if (backend is! NativePlayer ||
+      if (backend == null ||
+          !isNativePlayerBackend(backend) ||
           _unavailableHealthProperties.contains(name)) {
         return null;
       }
       try {
-        final value = await backend
-            .getProperty(name)
-            .timeout(const Duration(milliseconds: 750));
+        final value = await getNativePlayerProperty(
+          backend,
+          name,
+        ).timeout(const Duration(milliseconds: 750));
         final parsed = double.tryParse(value);
         if (parsed == null) _unavailableHealthProperties.add(name);
         return parsed;
@@ -287,12 +315,13 @@ class LegacyPlaybackAdapter implements PlaybackAdapter {
   @override
   Future<double?> probeLatency() async {
     final backend = player.platform;
-    if (backend is! NativePlayer) return null;
+    if (backend == null || !isNativePlayerBackend(backend)) return null;
     try {
       return double.tryParse(
-        await backend
-            .getProperty('demuxer-cache-duration')
-            .timeout(const Duration(milliseconds: 750)),
+        await getNativePlayerProperty(
+          backend,
+          'demuxer-cache-duration',
+        ).timeout(const Duration(milliseconds: 750)),
       );
     } on Object {
       return null;
@@ -300,14 +329,14 @@ class LegacyPlaybackAdapter implements PlaybackAdapter {
   }
 
   @override
-  bool get supportsDiagnostics => player.platform is NativePlayer;
+  bool get supportsDiagnostics => isNativePlayerBackend(player.platform);
 
   @override
   Future<String?> readHardwareDecoder() async {
     final backend = player.platform;
-    if (backend is! NativePlayer) return null;
+    if (backend == null || !isNativePlayerBackend(backend)) return null;
     try {
-      return await backend.getProperty('hwdec-current');
+      return await getNativePlayerProperty(backend, 'hwdec-current');
     } on Object {
       return null;
     }
@@ -316,10 +345,16 @@ class LegacyPlaybackAdapter implements PlaybackAdapter {
   @override
   Future<int?> readDroppedFrames() async {
     final backend = player.platform;
-    if (backend is! NativePlayer) return null;
+    if (backend == null || !isNativePlayerBackend(backend)) return null;
     try {
-      final rendered = await backend.getProperty('frame-drop-count');
-      final decoded = await backend.getProperty('decoder-frame-drop-count');
+      final rendered = await getNativePlayerProperty(
+        backend,
+        'frame-drop-count',
+      );
+      final decoded = await getNativePlayerProperty(
+        backend,
+        'decoder-frame-drop-count',
+      );
       return (int.tryParse(rendered) ?? 0) + (int.tryParse(decoded) ?? 0);
     } on Object {
       return null;
@@ -330,11 +365,14 @@ class LegacyPlaybackAdapter implements PlaybackAdapter {
   Future<PlaybackMetrics> probeMetrics() async {
     final backend = player.platform;
     Future<MetricValue<String>> property(String name) async {
-      if (backend is! NativePlayer) return const MetricUnavailable();
+      if (backend == null || !isNativePlayerBackend(backend)) {
+        return const MetricUnavailable();
+      }
       try {
-        final value = await backend
-            .getProperty(name)
-            .timeout(const Duration(milliseconds: 750));
+        final value = await getNativePlayerProperty(
+          backend,
+          name,
+        ).timeout(const Duration(milliseconds: 750));
         return value.isEmpty ? const MetricUnavailable() : MetricKnown(value);
       } on Object {
         return const MetricUnavailable();

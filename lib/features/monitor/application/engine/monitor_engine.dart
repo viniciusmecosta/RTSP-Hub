@@ -4,6 +4,7 @@ import 'dart:ui' show Size;
 
 import 'package:flutter/foundation.dart';
 
+import '../../../camera_catalog/domain/camera_device.dart';
 import '../../domain/reconnect_policy.dart';
 import '../../domain/rtsp_failure_message.dart';
 import '../../domain/rtsp_latency_guard.dart';
@@ -39,6 +40,8 @@ abstract class MonitorEngine {
   int? get droppedFrames;
   bool get isBackground;
   bool authenticationFailed = false;
+  CameraDevice? get currentCamera => null;
+  bool? get currentMainStream => null;
 
   void attachMetrics(SessionMetricsTrack metrics);
   Future<void> setBackground(bool background);

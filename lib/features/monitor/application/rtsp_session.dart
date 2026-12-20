@@ -21,11 +21,11 @@ export 'engine/monitor_engine.dart' show CameraPlaybackStatus;
 
 class RtspSession extends ChangeNotifier {
   RtspSession({
-    required this.camera,
+    required this._camera,
     required this.password,
     required this.defaultPort,
     required this.bufferMs,
-    required this.useMainStream,
+    required this._useMainStream,
     this.firstFrameTimeout = const Duration(seconds: 8),
     this.retryEnabled = true,
     this.connectionCoordinator,
@@ -41,9 +41,9 @@ class RtspSession extends ChangeNotifier {
           ? null
           : ShadowSessionSpec(
               owner: coordinator,
-              key: camera.id,
-              mainStream: useMainStream,
-              hasSubStream: camera.activeChannel?.sub != null,
+              key: _camera.id,
+              mainStream: _useMainStream,
+              hasSubStream: _camera.activeChannel?.sub != null,
               desktop: playback.LegacyPlaybackAdapter.desktop,
               profile: televisionDevice
                   ? EngineAdmissionProfile.television
@@ -63,7 +63,7 @@ class RtspSession extends ChangeNotifier {
             timeout: firstFrameTimeout,
             bufferSize: RtspBufferPolicy.bytesFor(
               targetMilliseconds: bufferMs,
-              mainStream: useMainStream,
+              mainStream: _useMainStream,
             ),
           ),
         ),
@@ -78,20 +78,37 @@ class RtspSession extends ChangeNotifier {
     );
   }
 
+  RtspSession.managed({
+    required this._camera,
+    required this.defaultPort,
+    required this.bufferMs,
+    required this._useMainStream,
+    required MonitorEngine Function(VoidCallback notifyListeners) createEngine,
+    this.firstFrameTimeout = const Duration(seconds: 8),
+    this.retryEnabled = true,
+  }) : password = null,
+       connectionCoordinator = null,
+       connectionPriority = 0 {
+    _engine = createEngine(notifyListeners);
+  }
+
   static bool televisionDevice = false;
 
   static bool get liveTuningEnabled =>
       playback.LegacyPlaybackAdapter.desktop || televisionDevice;
 
-  final CameraDevice camera;
+  final CameraDevice _camera;
   final String? password;
   final int defaultPort;
   final int bufferMs;
-  final bool useMainStream;
+  final bool _useMainStream;
   final Duration firstFrameTimeout;
   final bool retryEnabled;
   final RtspConnectionCoordinator? connectionCoordinator;
   final int connectionPriority;
+
+  CameraDevice get camera => _engine.currentCamera ?? _camera;
+  bool get useMainStream => _engine.currentMainStream ?? _useMainStream;
 
   late final MonitorEngine _engine;
   Future<void>? _disposing;

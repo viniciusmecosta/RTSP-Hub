@@ -2,13 +2,13 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:rtsp_hub/features/monitor/application/engine/engine_flags.dart';
 
 void main() {
-  test('absent defines enable cell textures and the latest queue', () {
+  test('absent defines enable cell textures, latest queue and rust engine', () {
     expect(
       EngineFlags.parse(),
       const EngineFlags(
         texture: TextureMode.cell,
         windowsQueue: WindowsQueueMode.latest,
-        engine: EngineMode.legacy,
+        engine: EngineMode.rust,
         adaptive: false,
       ),
     );

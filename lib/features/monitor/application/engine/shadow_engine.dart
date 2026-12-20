@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 
+import '../../../camera_catalog/domain/camera_device.dart';
 import '../../domain/rtsp_render_size.dart';
 import '../diagnostics/session_metrics.dart';
 import 'monitor_engine.dart';
@@ -79,6 +80,10 @@ final class ShadowMonitorEngine implements MonitorEngine {
   bool get authenticationFailed => _legacy.authenticationFailed;
   @override
   set authenticationFailed(bool value) => _legacy.authenticationFailed = value;
+  @override
+  CameraDevice? get currentCamera => _legacy.currentCamera;
+  @override
+  bool? get currentMainStream => _legacy.currentMainStream;
 
   @override
   void attachMetrics(SessionMetricsTrack metrics) =>
@@ -296,6 +301,10 @@ final class ShadowPlaybackTap implements PlaybackAdapter, ShadowSampleSource {
     await _inner.setDecodeBudget(background);
     if (!_stale) _link.budgetApplied(attempt, background);
   }
+
+  @override
+  Future<bool> applyDecodeBudget(String skipFrame) =>
+      _inner.applyDecodeBudget(skipFrame);
 
   @override
   void releaseDecodeBudget() => _inner.releaseDecodeBudget();

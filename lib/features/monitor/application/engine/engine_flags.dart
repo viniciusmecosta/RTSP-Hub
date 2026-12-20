@@ -13,7 +13,7 @@ class EngineFlags {
   const EngineFlags({
     this.texture = TextureMode.cell,
     this.windowsQueue = WindowsQueueMode.latest,
-    this.engine = EngineMode.legacy,
+    this.engine = EngineMode.rust,
     this.adaptive = false,
   });
 

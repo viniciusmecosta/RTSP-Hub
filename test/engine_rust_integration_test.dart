@@ -1,0 +1,2333 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:fake_async/fake_async.dart';
+import 'package:flutter/foundation.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:media_kit/media_kit.dart';
+import 'package:media_kit_video/media_kit_video.dart';
+import 'package:rtsp_hub/app/data/app_configuration.dart';
+import 'package:rtsp_hub/app/state/app_store.dart';
+import 'package:rtsp_hub/features/camera_catalog/domain/camera_device.dart';
+import 'package:rtsp_hub/features/monitor/application/diagnostics/session_metrics.dart';
+import 'package:rtsp_hub/features/monitor/application/engine/bridge/engine_abi.dart';
+import 'package:rtsp_hub/features/monitor/application/engine/bridge/engine_bridge.dart';
+import 'package:rtsp_hub/features/monitor/application/engine/bridge/engine_envelope.dart';
+import 'package:rtsp_hub/features/monitor/application/engine/bridge/isolate_engine_bridge.dart';
+import 'package:rtsp_hub/features/monitor/application/engine/engine_diagnostics.dart';
+import 'package:rtsp_hub/features/monitor/application/engine/engine_flags.dart';
+import 'package:rtsp_hub/features/monitor/application/engine/legacy_player_factory.dart';
+import 'package:rtsp_hub/features/monitor/application/engine/monitor_controller.dart';
+import 'package:rtsp_hub/features/monitor/application/engine/shadow_diagnostics.dart';
+import 'package:rtsp_hub/features/monitor/application/engine/shadow_monitor.dart';
+import 'package:rtsp_hub/features/monitor/application/rtsp_session.dart';
+import 'package:rtsp_hub/features/monitor/presentation/monitor_page.dart';
+
+import 'engine_parity_support.dart';
+import 'global_connection_backup_test.dart'
+    show MemoryCredentials, MemoryRepository;
+
+final class _CameraBehavior {
+  _CameraBehavior(this.id, {this.hasSub = true});
+
+  final String id;
+  final bool hasSub;
+  String? password = 'segredo-sintetico-nao-vazar';
+  EngineEffectOutcome? resolveFailure;
+  Completer<ResolvedCameraOpen>? holdResolve;
+  bool autoFrame = true;
+  bool holdOpen = false;
+  String? openError;
+  Object? openException;
+  Rect initialRect = const Rect.fromLTWH(0, 0, 1280, 720);
+  int width = 1280;
+  int height = 720;
+  double videoPts = 1.0;
+  double cacheSpeed = 200000;
+  double bufferedSeconds = 0.2;
+  bool completed = false;
+  Completer<void>? closeGate;
+  bool failBudget = false;
+  int resolveCalls = 0;
+
+  CameraDevice device({String? hostOverride}) => CameraDevice(
+    id: id,
+    name: 'Camera Privada $id',
+    host: hostOverride ?? '192.0.2.${(id.hashCode.abs() % 200) + 10}',
+    username: 'operador-privado',
+    mainPath: '/privado/$id/main',
+    subPath: hasSub ? '/privado/$id/sub' : '',
+    thumbnailCapturedAt: DateTime.utc(2026),
+  );
+}
+
+final class _FleetLog {
+  final events = <String>[];
+  final openCounts = <String, int>{};
+  final maxOpenCounts = <String, int>{};
+  final openedUris = <String, List<Uri>>{};
+  final playersByCamera = <String, List<_MockPlayer>>{};
+  final controllersByCamera = <String, List<_MockController>>{};
+
+  void record(String cameraId, String event) => events.add('$cameraId:$event');
+
+  void opened(String cameraId, Uri uri) {
+    final next = (openCounts[cameraId] ?? 0) + 1;
+    openCounts[cameraId] = next;
+    if (next > (maxOpenCounts[cameraId] ?? 0)) {
+      maxOpenCounts[cameraId] = next;
+    }
+    (openedUris[cameraId] ??= []).add(uri);
+    record(cameraId, 'open:${uri.path}');
+  }
+
+  void closed(String cameraId) {
+    openCounts[cameraId] = (openCounts[cameraId] ?? 1) - 1;
+    record(cameraId, 'dispose');
+  }
+
+  int get totalCreated =>
+      playersByCamera.values.fold(0, (sum, list) => sum + list.length);
+}
+
+class _MockBackend extends Fake implements NativePlayer {
+  _MockBackend(this._player);
+
+  final _MockPlayer _player;
+
+  @override
+  PlayerConfiguration get configuration => const PlayerConfiguration();
+
+  @override
+  Future<String> getProperty(
+    String property, {
+    bool waitForInitialization = true,
+  }) async {
+    final b = _player.behavior;
+    _player.log.record(b.id, 'probe:$property');
+    return switch (property) {
+      'video-pts' => '${b.videoPts}',
+      'cache-speed' => '${b.cacheSpeed}',
+      'demuxer-cache-duration' => '${b.bufferedSeconds}',
+      'hwdec-current' => 'vaapi',
+      'frame-drop-count' => '2',
+      'decoder-frame-drop-count' => '1',
+      _ => '0',
+    };
+  }
+
+  @override
+  Future<void> setProperty(
+    String property,
+    String value, {
+    bool waitForInitialization = true,
+  }) async {
+    final b = _player.behavior;
+    if (property == 'vd-lavc-skipframe') {
+      _player.log.record(b.id, 'budget:$value');
+      if (b.failBudget) throw StateError('budget-failed');
+      return;
+    }
+  }
+}
+
+class _MockStreams extends Fake implements PlayerStream {
+  final playingEvents = StreamController<bool>(
+    sync: true,
+    onCancel: () async {},
+  );
+  final errors = StreamController<String>(sync: true, onCancel: () async {});
+  final positions = StreamController<Duration>(
+    sync: true,
+    onCancel: () async {},
+  );
+  final widths = StreamController<int?>(sync: true, onCancel: () async {});
+  final heights = StreamController<int?>(sync: true, onCancel: () async {});
+  final params = StreamController<VideoParams>(
+    sync: true,
+    onCancel: () async {},
+  );
+
+  @override
+  Stream<bool> get playing => playingEvents.stream;
+  @override
+  Stream<String> get error => errors.stream;
+  @override
+  Stream<Duration> get position => positions.stream;
+  @override
+  Stream<PlayerLog> get log => const Stream.empty();
+  @override
+  Stream<int?> get width => widths.stream;
+  @override
+  Stream<int?> get height => heights.stream;
+  @override
+  Stream<VideoParams> get videoParams => params.stream;
+  @override
+  Stream<List<String>> get subtitle => const Stream.empty();
+
+  void close() {
+    for (final c in [
+      playingEvents,
+      errors,
+      positions,
+      widths,
+      heights,
+      params,
+    ]) {
+      if (!c.isClosed) unawaited(c.close());
+    }
+  }
+}
+
+class _MockPlayer extends Fake implements Player {
+  _MockPlayer(this.behavior, this.log, this.onAttach)
+    : _width = behavior.width,
+      _height = behavior.height;
+
+  final _CameraBehavior behavior;
+  final _FleetLog log;
+  final void Function(_MockPlayer player) onAttach;
+  late final _MockBackend backend = _MockBackend(this);
+  @override
+  late PlatformPlayer? platform = backend;
+  @override
+  final _MockStreams stream = _MockStreams();
+  final firstFrame = Completer<void>();
+  _MockController? controller;
+  bool _playing = false;
+  final bool _buffering = false;
+  bool _opened = false;
+  bool _disposed = false;
+  int? _width;
+  int? _height;
+
+  bool get isDisposed => _disposed;
+
+  @override
+  PlayerState get state => PlayerState(
+    playing: _playing,
+    buffering: _buffering,
+    completed: behavior.completed,
+    width: _opened ? _width : null,
+    height: _opened ? _height : null,
+  );
+
+  void emitFrameSignal({Rect? rect, int? width, int? height}) {
+    if (width != null) {
+      _width = width;
+      if (!stream.widths.isClosed) stream.widths.add(width);
+    }
+    if (height != null) {
+      _height = height;
+      if (!stream.heights.isClosed) stream.heights.add(height);
+    }
+    if (rect != null && controller != null) {
+      controller!.rect.value = rect;
+    }
+    if (!firstFrame.isCompleted) firstFrame.complete();
+  }
+
+  void updateRenderable({
+    required Rect rect,
+    required int width,
+    required int height,
+  }) {
+    _width = width;
+    _height = height;
+    if (!stream.widths.isClosed) stream.widths.add(width);
+    if (!stream.heights.isClosed) stream.heights.add(height);
+    if (controller != null) controller!.rect.value = rect;
+  }
+
+  void emitError(String message) {
+    if (!_disposed && !stream.errors.isClosed) stream.errors.add(message);
+  }
+
+  void emitPosition(Duration position) {
+    if (!_disposed && !stream.positions.isClosed) {
+      stream.positions.add(position);
+    }
+  }
+
+  @override
+  Future<void> open(Playable playable, {bool play = true}) async {
+    final media = playable as Media;
+    final uri = Uri.parse(media.uri);
+    _opened = true;
+    log.opened(behavior.id, uri);
+    if (behavior.openException case final error?) throw error;
+    if (behavior.holdOpen) {
+      await Completer<void>().future;
+    }
+    if (behavior.openError case final message?) {
+      if (!stream.errors.isClosed) stream.errors.add(message);
+      return;
+    }
+    _playing = true;
+    if (!stream.playingEvents.isClosed) stream.playingEvents.add(true);
+    if (behavior.autoFrame && !firstFrame.isCompleted) {
+      firstFrame.complete();
+    }
+  }
+
+  @override
+  Future<void> setAudioTrack(AudioTrack track) async {}
+
+  @override
+  Future<Uint8List?> screenshot({
+    String? format = 'image/jpeg',
+    bool includeLibassSubtitles = false,
+  }) async {
+    log.record(behavior.id, 'screenshot');
+    return Uint8List(0);
+  }
+
+  @override
+  Future<void> stop() async {
+    log.record(behavior.id, 'stop');
+    final gate = behavior.closeGate;
+    if (gate != null && !gate.isCompleted) {
+      await gate.future;
+    }
+  }
+
+  @override
+  Future<void> dispose() async {
+    if (_disposed) return;
+    _disposed = true;
+    _playing = false;
+    if (_opened) {
+      log.closed(behavior.id);
+    } else {
+      log.record(behavior.id, 'dispose-unopened');
+    }
+    stream.close();
+  }
+}
+
+class _MockController extends Fake implements VideoController {
+  _MockController(this.player)
+    : rect = ValueNotifier<Rect?>(player.behavior.initialRect);
+
+  @override
+  final _MockPlayer player;
+  @override
+  final notifier = ValueNotifier<PlatformVideoController?>(null);
+  @override
+  final ValueNotifier<Rect?> rect;
+
+  @override
+  Future<void> get waitUntilFirstFrameRendered => player.firstFrame.future;
+
+  @override
+  Future<void> setSize({int? width, int? height}) async {
+    player.log.record(
+      player.behavior.id,
+      width == null ? 'size:native' : 'size:${width}x$height',
+    );
+  }
+}
+
+final class _FleetPlayerFactory extends LegacyPlayerFactory {
+  _FleetPlayerFactory(this.behaviors, this.log);
+
+  final Map<String, _CameraBehavior> behaviors;
+  final _FleetLog log;
+  final _pendingCameraIds = <String>[];
+
+  void expectCamera(String cameraId) => _pendingCameraIds.add(cameraId);
+
+  @override
+  Player createPlayer(PlayerConfiguration configuration) {
+    final cameraId = _pendingCameraIds.isNotEmpty
+        ? _pendingCameraIds.removeAt(0)
+        : behaviors.keys.first;
+    final behavior = behaviors[cameraId]!;
+    final player = _MockPlayer(behavior, log, (_) {});
+    (log.playersByCamera[cameraId] ??= []).add(player);
+    log.record(cameraId, 'create');
+    return player;
+  }
+
+  @override
+  VideoController createController(
+    Player player,
+    VideoControllerConfiguration configuration,
+  ) {
+    final mock = player as _MockPlayer;
+    final controller = _MockController(mock);
+    mock.controller = controller;
+    (log.controllersByCamera[mock.behavior.id] ??= []).add(controller);
+    log.record(mock.behavior.id, 'surface');
+    return controller;
+  }
+}
+
+final class _UriAwarePlayerFactory extends LegacyPlayerFactory {
+  _UriAwarePlayerFactory(this.behaviors, this.log);
+
+  final Map<String, _CameraBehavior> behaviors;
+  final _FleetLog log;
+
+  @override
+  Player createPlayer(PlayerConfiguration configuration) =>
+      _DeferredCameraPlayer(behaviors, log);
+
+  @override
+  VideoController createController(
+    Player player,
+    VideoControllerConfiguration configuration,
+  ) {
+    final deferred = player as _DeferredCameraPlayer;
+    final controller = _DeferredController(deferred);
+    deferred.controller = controller;
+    return controller;
+  }
+}
+
+class _DeferredCameraPlayer extends Fake implements Player {
+  _DeferredCameraPlayer(this.behaviors, this.log);
+
+  final Map<String, _CameraBehavior> behaviors;
+  final _FleetLog log;
+  _CameraBehavior? _behavior;
+  _DeferredController? controller;
+  @override
+  late PlatformPlayer? platform = _DeferredBackend(this);
+  @override
+  final _MockStreams stream = _MockStreams();
+  final firstFrame = Completer<void>();
+  bool _playing = false;
+  bool _opened = false;
+  bool _disposed = false;
+
+  _CameraBehavior get behavior => _behavior ?? behaviors.values.first;
+
+  @override
+  PlayerState get state => PlayerState(
+    playing: _playing,
+    completed: behavior.completed,
+    width: _opened ? behavior.width : null,
+    height: _opened ? behavior.height : null,
+  );
+
+  @override
+  Future<void> open(Playable playable, {bool play = true}) async {
+    final uri = Uri.parse((playable as Media).uri);
+    for (final candidate in behaviors.values) {
+      if (uri.path.contains('/${candidate.id}/')) {
+        _behavior = candidate;
+        break;
+      }
+    }
+    _behavior ??= behaviors.values.first;
+    _opened = true;
+    log.opened(behavior.id, uri);
+    if (behavior.openException case final error?) throw error;
+    if (behavior.holdOpen) await Completer<void>().future;
+    if (behavior.openError case final message?) {
+      if (!stream.errors.isClosed) stream.errors.add(message);
+      return;
+    }
+    _playing = true;
+    if (!stream.playingEvents.isClosed) stream.playingEvents.add(true);
+    if (controller != null) controller!.rect.value = behavior.initialRect;
+    if (behavior.autoFrame && !firstFrame.isCompleted) firstFrame.complete();
+  }
+
+  @override
+  Future<void> setAudioTrack(AudioTrack track) async {}
+
+  @override
+  Future<Uint8List?> screenshot({
+    String? format = 'image/jpeg',
+    bool includeLibassSubtitles = false,
+  }) async => Uint8List(0);
+
+  @override
+  Future<void> stop() async {
+    final gate = _behavior?.closeGate;
+    if (gate != null && !gate.isCompleted) await gate.future;
+  }
+
+  @override
+  Future<void> dispose() async {
+    if (_disposed) return;
+    _disposed = true;
+    _playing = false;
+    if (_opened && _behavior != null) log.closed(_behavior!.id);
+    stream.close();
+  }
+}
+
+class _DeferredBackend extends Fake implements NativePlayer {
+  _DeferredBackend(this._player);
+
+  final _DeferredCameraPlayer _player;
+
+  @override
+  PlayerConfiguration get configuration => const PlayerConfiguration();
+
+  @override
+  Future<String> getProperty(
+    String property, {
+    bool waitForInitialization = true,
+  }) async => switch (property) {
+    'video-pts' => '${_player.behavior.videoPts}',
+    'cache-speed' => '${_player.behavior.cacheSpeed}',
+    'demuxer-cache-duration' => '${_player.behavior.bufferedSeconds}',
+    'hwdec-current' => 'vaapi',
+    _ => '0',
+  };
+
+  @override
+  Future<void> setProperty(
+    String property,
+    String value, {
+    bool waitForInitialization = true,
+  }) async {
+    if (property == 'vd-lavc-skipframe' && _player._behavior != null) {
+      _player.log.record(_player.behavior.id, 'budget:$value');
+    }
+  }
+}
+
+class _DeferredController extends Fake implements VideoController {
+  _DeferredController(this.player);
+
+  @override
+  final _DeferredCameraPlayer player;
+  @override
+  final notifier = ValueNotifier<PlatformVideoController?>(null);
+  @override
+  final rect = ValueNotifier<Rect?>(const Rect.fromLTWH(0, 0, 1280, 720));
+
+  @override
+  Future<void> get waitUntilFirstFrameRendered => player.firstFrame.future;
+
+  @override
+  Future<void> setSize({int? width, int? height}) async {
+    if (player._behavior != null) {
+      player.log.record(
+        player.behavior.id,
+        width == null ? 'size:native' : 'size:${width}x$height',
+      );
+    }
+  }
+}
+
+MonitorLayoutIntent _intent(
+  Map<String, _CameraBehavior> behaviors, {
+  List<String>? slotIds,
+  Set<int>? hiddenSlots,
+  String? focusedCameraId,
+  bool simpleMode = false,
+  String resourceMode = 'balanced',
+  String defaultStreamMode = 'auto',
+  bool? manualMainStream,
+  int bufferMs = 400,
+  int defaultPort = 554,
+  bool television = false,
+  bool desktop = true,
+  bool liveTuning = false,
+  bool active = true,
+  Map<String, int>? revisionOverrides,
+}) {
+  final ids = slotIds ?? behaviors.keys.toList(growable: false);
+  return MonitorLayoutIntent(
+    slots: [
+      for (var i = 0; i < ids.length; i++)
+        () {
+          final behavior = behaviors[ids[i]]!;
+          final device = behavior.device();
+          return MonitorSlotIntent(
+            camera: device,
+            rawCamera: device,
+            visible: !(hiddenSlots?.contains(i) ?? false),
+            hasSubStream: behavior.hasSub,
+            revisionOverride: revisionOverrides?[ids[i]],
+          );
+        }(),
+    ],
+    focusedCameraId: focusedCameraId,
+    simpleMode: simpleMode,
+    resourceMode: resourceMode,
+    defaultStreamMode: defaultStreamMode,
+    manualMainStream: manualMainStream,
+    bufferMs: bufferMs,
+    defaultPort: defaultPort,
+    television: television,
+    desktop: desktop,
+    liveTuning: liveTuning,
+    active: active,
+    resolveOpen: (cameraId) async {
+      final behavior = behaviors[cameraId];
+      if (behavior == null) {
+        return const ResolvedCameraFailed(EngineEffectOutcome.missingConfig);
+      }
+      behavior.resolveCalls++;
+      final held = behavior.holdResolve;
+      if (held != null) return held.future;
+      if (behavior.resolveFailure case final outcome?) {
+        return ResolvedCameraFailed(outcome);
+      }
+      return ResolvedCameraReady(
+        camera: behavior.device(),
+        password: behavior.password,
+        defaultPort: defaultPort,
+      );
+    },
+  );
+}
+
+void main() {
+  test(
+    'real Rust library loads explicitly for native I2 integration tests',
+    () {
+      expect(
+        File(parityLibrary).existsSync(),
+        isTrue,
+        reason: 'librtsp_ffi.so ausente; rode cargo build --release --locked -p rtsp-ffi',
+      );
+      final native = loadParityNative();
+      expect(native.abiVersion(), engineAbiVersion);
+    },
+  );
+
+  group('mode matrix and single Rust engine per monitor', () {
+    test('legacy mode runs without creating any Rust bridge', () {
+      fakeAsync((async) {
+        final behaviors = {
+          'cam-1': _CameraBehavior('cam-1'),
+          'cam-2': _CameraBehavior('cam-2'),
+        };
+        final log = _FleetLog();
+        var bridgeCalls = 0;
+        final controller = MonitorController(
+          flags: const EngineFlags(engine: EngineMode.legacy),
+          bridgeFactory: ({required clock, required latch}) {
+            bridgeCalls++;
+            return SyncEngineBridge(clock: clock);
+          },
+          clock: () => async.elapsed.inMilliseconds,
+          fallbackLatch: EngineFallbackLatch(),
+          playerFactory: _UriAwarePlayerFactory(behaviors, log),
+          legacyConnectionSpacing: Duration.zero,
+        );
+        expect(controller.diagnostics.value.requestedMode, EngineMode.legacy);
+        expect(controller.diagnostics.value.effectiveMode, EngineMode.legacy);
+        expect(controller.diagnostics.value.fellBack, isFalse);
+
+        controller.syncLayout(_intent(behaviors));
+        async.flushMicrotasks();
+
+        expect(bridgeCalls, 0);
+        expect(controller.sessions.keys, {'cam-1', 'cam-2'});
+        expect(
+          controller.sessions.values.every((s) => s.firstFrameRendered.value),
+          isTrue,
+        );
+        expect(log.maxOpenCounts['cam-1'], 1);
+        expect(log.maxOpenCounts['cam-2'], 1);
+
+        controller.dispose();
+        async.flushMicrotasks();
+        expect(async.pendingTimers, isEmpty);
+      });
+    });
+
+    test('shadow mode connects real layout and mirrors real Rust without duplicate players', () {
+      fakeAsync((async) {
+        final behaviors = {
+          'cam-1': _CameraBehavior('cam-1'),
+          'cam-2': _CameraBehavior('cam-2'),
+        };
+        final log = _FleetLog();
+        final shadowDiag = ShadowDiagnostics(capacity: 256);
+        final bridges = <SyncEngineBridge>[];
+        final shadows = ShadowMonitors(
+          bridgeFactory: (clock) {
+            final b = SyncEngineBridge(clock: clock);
+            bridges.add(b);
+            return b;
+          },
+          clock: () => async.elapsed.inMilliseconds,
+          diagnostics: shadowDiag,
+          sizedTextures: false,
+          observeLifecycle: false,
+        );
+        final controller = MonitorController(
+          flags: const EngineFlags(engine: EngineMode.shadow),
+          clock: () => async.elapsed.inMilliseconds,
+          fallbackLatch: EngineFallbackLatch(),
+          playerFactory: _UriAwarePlayerFactory(behaviors, log),
+          shadowMonitors: shadows,
+          legacyConnectionSpacing: Duration.zero,
+        );
+        expect(controller.diagnostics.value.requestedMode, EngineMode.shadow);
+        expect(controller.diagnostics.value.effectiveMode, EngineMode.shadow);
+
+        controller.syncLayout(
+          _intent(behaviors, resourceMode: 'light', focusedCameraId: 'cam-1'),
+        );
+        async.flushMicrotasks();
+        async.elapse(const Duration(seconds: 1));
+
+        expect(bridges, hasLength(1));
+        expect(log.maxOpenCounts['cam-1'], 1);
+        expect(log.maxOpenCounts['cam-2'], 1);
+        final layouts = bridges.single.batches
+            .expand((batch) => batch)
+            .whereType<ReplaceLayoutEvent>()
+            .toList();
+        expect(layouts, isNotEmpty);
+        expect(layouts.last.settings.profile, EngineAdmissionProfile.light);
+        expect(layouts.last.focus, isNotNull);
+
+        controller.dispose();
+        async.flushMicrotasks();
+        expect(shadowDiag.unexpected, 0);
+        expect(async.pendingTimers, isEmpty);
+      });
+    });
+
+    test('rust mode uses one real Rust instance for 4 cameras with zero legacy timers', () {
+      fakeAsync((async) {
+        final behaviors = {
+          for (var i = 1; i <= 4; i++) 'cam-$i': _CameraBehavior('cam-$i'),
+        };
+        final log = _FleetLog();
+        final bridges = <SyncEngineBridge>[];
+        final controller = MonitorController(
+          flags: const EngineFlags(engine: EngineMode.rust),
+          bridgeFactory: ({required clock, required latch}) {
+            final bridge = SyncEngineBridge(clock: clock);
+            bridges.add(bridge);
+            return bridge;
+          },
+          clock: () => async.elapsed.inMilliseconds,
+          fallbackLatch: EngineFallbackLatch(),
+          playerFactory: _UriAwarePlayerFactory(behaviors, log),
+          sizedTextures: true,
+        );
+        expect(controller.diagnostics.value.requestedMode, EngineMode.rust);
+        expect(controller.diagnostics.value.effectiveMode, EngineMode.rust);
+        expect(controller.isRustActive, isTrue);
+
+        controller.syncLayout(_intent(behaviors));
+        async.flushMicrotasks();
+
+        expect(bridges, hasLength(1));
+        expect(async.pendingTimers.length, lessThanOrEqualTo(1));
+        expect(controller.connectionCoordinator.activeConnections, 0);
+        expect(controller.connectionCoordinator.queuedConnections, 0);
+
+        async.elapse(const Duration(seconds: 2));
+        expect(async.pendingTimers.length, lessThanOrEqualTo(1));
+        for (final id in behaviors.keys) {
+          final session = controller.sessionFor(id)!;
+          expect(session.status.value, CameraPlaybackStatus.playing);
+          expect(session.firstFrameRendered.value, isTrue);
+          expect(log.maxOpenCounts[id], 1);
+          expect(log.openCounts[id], 1);
+        }
+
+        controller.dispose();
+        async.flushMicrotasks();
+        for (final id in behaviors.keys) {
+          expect(log.openCounts[id], 0);
+        }
+        expect(async.pendingTimers, isEmpty);
+      });
+    });
+
+    test('rust mode works end-to-end over a dedicated IsolateEngineBridge with real librtsp_ffi.so', () async {
+      final behaviors = {
+        'cam-1': _CameraBehavior('cam-1'),
+        'cam-2': _CameraBehavior('cam-2'),
+      };
+      final log = _FleetLog();
+      var bridgeCount = 0;
+      final controller = MonitorController(
+        flags: const EngineFlags(engine: EngineMode.rust),
+        bridgeFactory: ({required clock, required latch}) {
+          bridgeCount++;
+          return IsolateEngineBridge(
+            nativeFactory: loadParityNative,
+            clock: clock,
+            latch: latch,
+          );
+        },
+        fallbackLatch: EngineFallbackLatch(),
+        playerFactory: _UriAwarePlayerFactory(behaviors, log),
+      );
+
+      await controller.syncLayout(_intent(behaviors));
+      final deadline = DateTime.now().add(const Duration(seconds: 5));
+      while (controller.sessions.values.any(
+        (s) => !s.firstFrameRendered.value,
+      )) {
+        if (DateTime.now().isAfter(deadline)) {
+          fail('isolate rust sessions did not become ready');
+        }
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+      }
+
+      expect(bridgeCount, 1);
+      expect(controller.diagnostics.value.effectiveMode, EngineMode.rust);
+      expect(controller.diagnostics.value.fellBack, isFalse);
+      expect(log.maxOpenCounts['cam-1'], 1);
+      expect(log.maxOpenCounts['cam-2'], 1);
+
+      await controller.syncLayout(_intent(behaviors, manualMainStream: true));
+      final hdDeadline = DateTime.now().add(const Duration(seconds: 5));
+      while (controller.sessions.values.any(
+        (s) => !s.useMainStream || !s.firstFrameRendered.value,
+      )) {
+        if (DateTime.now().isAfter(hdDeadline)) {
+          fail('isolate rust HD switch did not settle');
+        }
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+      }
+      expect(log.maxOpenCounts['cam-1'], 1);
+      expect(log.maxOpenCounts['cam-2'], 1);
+      expect(log.openedUris['cam-1']!.last.path, '/privado/cam-1/main');
+
+      await controller.dispose();
+      expect(log.openCounts['cam-1'], 0);
+      expect(log.openCounts['cam-2'], 0);
+    });
+  });
+
+  group('rollback and failure recovery (C5)', () {
+    test(
+      'missing library falls back immediately to legacy with typed reason',
+      () {
+        fakeAsync((async) {
+          final behaviors = {'cam-1': _CameraBehavior('cam-1')};
+          final log = _FleetLog();
+          final latch = EngineFallbackLatch();
+          final recordedDiag = <MonitorEngineDiagnostics>[];
+          final controller = MonitorController(
+            flags: const EngineFlags(engine: EngineMode.rust),
+            clock: () => async.elapsed.inMilliseconds,
+            fallbackLatch: latch,
+            playerFactory: _UriAwarePlayerFactory(behaviors, log),
+            onDiagnosticsChanged: recordedDiag.add,
+            legacyConnectionSpacing: Duration.zero,
+          );
+
+          expect(controller.diagnostics.value.requestedMode, EngineMode.rust);
+          expect(controller.diagnostics.value.effectiveMode, EngineMode.legacy);
+          expect(
+            controller.diagnostics.value.fallbackReason,
+            EngineFallbackReason.libraryMissing,
+          );
+          expect(controller.diagnostics.value.fellBack, isTrue);
+          expect(latch.reason, EngineFallbackReason.libraryMissing);
+          expect(recordedDiag.last, controller.diagnostics.value);
+
+          controller.syncLayout(_intent(behaviors));
+          async.flushMicrotasks();
+          expect(
+            controller.sessionFor('cam-1')!.firstFrameRendered.value,
+            isTrue,
+          );
+          expect(log.maxOpenCounts['cam-1'], 1);
+
+          controller.dispose();
+          async.flushMicrotasks();
+          expect(async.pendingTimers, isEmpty);
+        });
+      },
+    );
+
+    test('start failure with ABI mismatch rolls back to legacy and latches per process', () {
+      fakeAsync((async) {
+        final behaviors = {'cam-1': _CameraBehavior('cam-1')};
+        final log = _FleetLog();
+        final latch = EngineFallbackLatch();
+        var bridgesCreated = 0;
+        final controller = MonitorController(
+          flags: const EngineFlags(engine: EngineMode.rust),
+          bridgeFactory: ({required clock, required latch}) {
+            bridgesCreated++;
+            return FakeEngineBridge(
+              startFailure: EngineFallbackReason.abiMismatch,
+              latch: latch,
+            );
+          },
+          clock: () => async.elapsed.inMilliseconds,
+          fallbackLatch: latch,
+          playerFactory: _UriAwarePlayerFactory(behaviors, log),
+          legacyConnectionSpacing: Duration.zero,
+        );
+
+        controller.syncLayout(_intent(behaviors));
+        async.flushMicrotasks();
+
+        expect(bridgesCreated, 1);
+        expect(controller.diagnostics.value.effectiveMode, EngineMode.legacy);
+        expect(
+          controller.diagnostics.value.fallbackReason,
+          EngineFallbackReason.abiMismatch,
+        );
+        expect(controller.diagnostics.value.fellBack, isTrue);
+        expect(
+          controller.sessionFor('cam-1')!.firstFrameRendered.value,
+          isTrue,
+        );
+        expect(log.maxOpenCounts['cam-1'], 1);
+
+        final second = MonitorController(
+          flags: const EngineFlags(engine: EngineMode.rust),
+          bridgeFactory: ({required clock, required latch}) {
+            bridgesCreated++;
+            return SyncEngineBridge(clock: clock);
+          },
+          clock: () => async.elapsed.inMilliseconds,
+          fallbackLatch: latch,
+          playerFactory: _UriAwarePlayerFactory(behaviors, log),
+          legacyConnectionSpacing: Duration.zero,
+        );
+        expect(second.diagnostics.value.effectiveMode, EngineMode.legacy);
+        expect(
+          second.diagnostics.value.fallbackReason,
+          EngineFallbackReason.abiMismatch,
+        );
+        expect(bridgesCreated, 1);
+
+        controller.dispose();
+        second.dispose();
+        async.flushMicrotasks();
+        expect(async.pendingTimers, isEmpty);
+      });
+    });
+
+    test('bridge failure during opening closes in-flight players before legacy reopen without duplicates', () {
+      fakeAsync((async) {
+        final behaviors = {
+          'cam-1': _CameraBehavior('cam-1')..autoFrame = false,
+          'cam-2': _CameraBehavior('cam-2')..autoFrame = false,
+        };
+        final log = _FleetLog();
+        late FakeEngineBridge bridge;
+        final latch = EngineFallbackLatch();
+        final controller = MonitorController(
+          flags: const EngineFlags(engine: EngineMode.rust),
+          bridgeFactory: ({required clock, required latch}) =>
+              bridge = FakeEngineBridge(latch: latch),
+          clock: () => async.elapsed.inMilliseconds,
+          fallbackLatch: latch,
+          playerFactory: _UriAwarePlayerFactory(behaviors, log),
+          legacyConnectionSpacing: Duration.zero,
+        );
+
+        controller.syncLayout(_intent(behaviors));
+        async.flushMicrotasks();
+        final sent = bridge.flush();
+        final layout = sent.whereType<ReplaceLayoutEvent>().single;
+
+        bridge.emit(
+          EngineStepOutput(
+            seq: bridge.nextSeq(),
+            effects: [
+              OpenEffect(
+                EngineTarget(
+                  session: EngineId.of(1),
+                  generation: EngineId.of(1),
+                  op: EngineId.of(1),
+                ),
+                source: layout.slots[0].source,
+                revision: layout.slots[0].revision,
+                stream: EngineStreamKind.sub,
+                options: const EngineOpenOptions(
+                  bufferBytes: 512 * 1024,
+                  liveTuning: false,
+                ),
+                deadlineMs: 8000,
+              ),
+              OpenEffect(
+                EngineTarget(
+                  session: EngineId.of(2),
+                  generation: EngineId.of(1),
+                  op: EngineId.of(2),
+                ),
+                source: layout.slots[1].source,
+                revision: layout.slots[1].revision,
+                stream: EngineStreamKind.sub,
+                options: const EngineOpenOptions(
+                  bufferBytes: 512 * 1024,
+                  liveTuning: false,
+                ),
+                deadlineMs: 8000,
+              ),
+            ],
+          ),
+        );
+        async.flushMicrotasks();
+
+        final session1 = controller.sessionFor('cam-1')!;
+        final session2 = controller.sessionFor('cam-2')!;
+        expect(session1.firstFrameRendered.value, isFalse);
+        expect(log.openCounts['cam-1'], 1);
+        expect(log.openCounts['cam-2'], 1);
+
+        behaviors['cam-1']!.autoFrame = true;
+        behaviors['cam-2']!.autoFrame = true;
+
+        bridge.fail(
+          EngineFallbackReason.stepFailed,
+          status: EngineStatus.internal,
+        );
+        async.flushMicrotasks();
+
+        expect(controller.diagnostics.value.effectiveMode, EngineMode.legacy);
+        expect(
+          controller.diagnostics.value.fallbackReason,
+          EngineFallbackReason.stepFailed,
+        );
+        expect(
+          controller.diagnostics.value.fallbackStatus,
+          EngineStatus.internal,
+        );
+        expect(controller.sessionFor('cam-1'), same(session1));
+        expect(controller.sessionFor('cam-2'), same(session2));
+        expect(session1.firstFrameRendered.value, isTrue);
+        expect(session2.firstFrameRendered.value, isTrue);
+        expect(log.maxOpenCounts['cam-1'], 1);
+        expect(log.maxOpenCounts['cam-2'], 1);
+        expect(log.openCounts['cam-1'], 1);
+        expect(log.openCounts['cam-2'], 1);
+
+        controller.dispose();
+        async.flushMicrotasks();
+        expect(log.openCounts['cam-1'], 0);
+        expect(log.openCounts['cam-2'], 0);
+        expect(async.pendingTimers, isEmpty);
+      });
+    });
+
+    test(
+      'stuck close isolates cam-1 while cam-2 migrates immediately on rollback',
+      () {
+        fakeAsync((async) {
+          final gate = Completer<void>();
+          final behaviors = {
+            'cam-1': _CameraBehavior('cam-1')..closeGate = gate,
+            'cam-2': _CameraBehavior('cam-2'),
+          };
+          final log = _FleetLog();
+          late FakeEngineBridge bridge;
+          final controller = MonitorController(
+            flags: const EngineFlags(engine: EngineMode.rust),
+            bridgeFactory: ({required clock, required latch}) =>
+                bridge = FakeEngineBridge(latch: latch),
+            clock: () => async.elapsed.inMilliseconds,
+            fallbackLatch: EngineFallbackLatch(),
+            playerFactory: _UriAwarePlayerFactory(behaviors, log),
+            legacyConnectionSpacing: Duration.zero,
+          );
+
+          controller.syncLayout(_intent(behaviors));
+          async.flushMicrotasks();
+          final layout = bridge.flush().whereType<ReplaceLayoutEvent>().single;
+          bridge.emit(
+            EngineStepOutput(
+              seq: bridge.nextSeq(),
+              effects: [
+                for (var i = 0; i < 2; i++)
+                  OpenEffect(
+                    EngineTarget(
+                      session: EngineId.of(i + 1),
+                      generation: EngineId.of(1),
+                      op: EngineId.of(i + 1),
+                    ),
+                    source: layout.slots[i].source,
+                    revision: layout.slots[i].revision,
+                    stream: EngineStreamKind.sub,
+                    options: const EngineOpenOptions(
+                      bufferBytes: 512 * 1024,
+                      liveTuning: false,
+                    ),
+                    deadlineMs: 8000,
+                  ),
+              ],
+            ),
+          );
+          async.flushMicrotasks();
+          expect(log.openCounts['cam-1'], 1);
+          expect(log.openCounts['cam-2'], 1);
+
+          bridge.fail(EngineFallbackReason.isolateLost);
+          async.flushMicrotasks();
+
+          expect(controller.diagnostics.value.effectiveMode, EngineMode.legacy);
+          expect(
+            controller.diagnostics.value.fallbackReason,
+            EngineFallbackReason.isolateLost,
+          );
+          expect(
+            controller.sessionFor('cam-2')!.firstFrameRendered.value,
+            isTrue,
+          );
+          expect(
+            controller.sessionFor('cam-1')!.firstFrameRendered.value,
+            isFalse,
+          );
+          expect(log.maxOpenCounts['cam-1'], 1);
+          expect(log.maxOpenCounts['cam-2'], 1);
+          expect(log.openedUris['cam-1']!.length, 1);
+          expect(log.openedUris['cam-2']!.length, 2);
+
+          behaviors['cam-1']!.closeGate = null;
+          gate.complete();
+          async.flushMicrotasks();
+
+          expect(
+            controller.sessionFor('cam-1')!.firstFrameRendered.value,
+            isTrue,
+          );
+          expect(log.maxOpenCounts['cam-1'], 1);
+          expect(log.openedUris['cam-1']!.length, 2);
+
+          controller.dispose();
+          async.flushMicrotasks();
+          expect(log.openCounts['cam-1'], 0);
+          expect(log.openCounts['cam-2'], 0);
+          expect(async.pendingTimers, isEmpty);
+        });
+      },
+    );
+
+    test('queue overflow triggers automatic rollback to legacy without leaking players', () {
+      fakeAsync((async) {
+        final behaviors = {'cam-1': _CameraBehavior('cam-1')};
+        final log = _FleetLog();
+        late FakeEngineBridge bridge;
+        final controller = MonitorController(
+          flags: const EngineFlags(engine: EngineMode.rust),
+          bridgeFactory: ({required clock, required latch}) =>
+              bridge = FakeEngineBridge(latch: latch),
+          clock: () => async.elapsed.inMilliseconds,
+          fallbackLatch: EngineFallbackLatch(),
+          playerFactory: _UriAwarePlayerFactory(behaviors, log),
+          legacyConnectionSpacing: Duration.zero,
+        );
+
+        controller.syncLayout(_intent(behaviors));
+        async.flushMicrotasks();
+        bridge.fail(EngineFallbackReason.queueOverflow);
+        async.flushMicrotasks();
+
+        expect(controller.diagnostics.value.effectiveMode, EngineMode.legacy);
+        expect(
+          controller.diagnostics.value.fallbackReason,
+          EngineFallbackReason.queueOverflow,
+        );
+        expect(
+          controller.sessionFor('cam-1')!.firstFrameRendered.value,
+          isTrue,
+        );
+        expect(log.maxOpenCounts['cam-1'], 1);
+
+        controller.dispose();
+        async.flushMicrotasks();
+        expect(log.openCounts['cam-1'], 0);
+        expect(async.pendingTimers, isEmpty);
+      });
+    });
+  });
+
+  group(
+    'closing semantics, profiles, HD/SD, focus and duplicate slots (C2)',
+    () {
+      test('delayed Closed references close_op_id and retired generation before reopening replacement', () {
+        fakeAsync((async) {
+          final closeGate = Completer<void>();
+          final behaviors = {
+            'cam-1': _CameraBehavior('cam-1')..closeGate = closeGate,
+          };
+          final log = _FleetLog();
+          late SyncEngineBridge bridge;
+          final controller = MonitorController(
+            flags: const EngineFlags(engine: EngineMode.rust),
+            bridgeFactory: ({required clock, required latch}) =>
+                bridge = SyncEngineBridge(clock: clock),
+            clock: () => async.elapsed.inMilliseconds,
+            fallbackLatch: EngineFallbackLatch(),
+            playerFactory: _UriAwarePlayerFactory(behaviors, log),
+            closeTimeout: const Duration(milliseconds: 500),
+          );
+
+          controller.syncLayout(_intent(behaviors));
+          async.flushMicrotasks();
+          expect(
+            controller.sessionFor('cam-1')!.firstFrameRendered.value,
+            isTrue,
+          );
+          expect(controller.sessionFor('cam-1')!.useMainStream, isFalse);
+
+          controller.syncLayout(_intent(behaviors, manualMainStream: true));
+          async.flushMicrotasks();
+
+          expect(log.maxOpenCounts['cam-1'], 1);
+          expect(log.openedUris['cam-1']!.length, 1);
+
+          async.elapse(const Duration(milliseconds: 700));
+          expect(
+            controller.sessionFor('cam-1')!.status.value,
+            CameraPlaybackStatus.error,
+          );
+          expect(
+            controller.sessionFor('cam-1')!.error.value,
+            contains('excedeu o prazo'),
+          );
+          expect(log.openedUris['cam-1']!.length, 1);
+
+          behaviors['cam-1']!.closeGate = null;
+          closeGate.complete();
+          async.flushMicrotasks();
+          async.elapse(const Duration(milliseconds: 500));
+
+          final closedEvents = bridge.batches
+              .expand((batch) => batch)
+              .whereType<ClosedEvent>()
+              .toList();
+          expect(closedEvents, hasLength(1));
+          expect(closedEvents.single.target.generation, EngineId.of(1));
+          expect(closedEvents.single.target.op.isZero, isFalse);
+
+          expect(
+            controller.sessionFor('cam-1')!.firstFrameRendered.value,
+            isTrue,
+          );
+          expect(controller.sessionFor('cam-1')!.useMainStream, isTrue);
+          expect(controller.sessionFor('cam-1')!.generation, 2);
+          expect(log.maxOpenCounts['cam-1'], 1);
+          expect(log.openedUris['cam-1']!.last.path, '/privado/cam-1/main');
+
+          controller.dispose();
+          async.flushMicrotasks();
+          expect(async.pendingTimers, isEmpty);
+        });
+      });
+
+      test('profile change, manual HD/SD and focus without stream change preserve surfaces', () {
+        fakeAsync((async) {
+          final behaviors = {
+            'cam-sub': _CameraBehavior('cam-sub', hasSub: true),
+            'cam-main-only': _CameraBehavior('cam-main-only', hasSub: false),
+          };
+          final log = _FleetLog();
+          late SyncEngineBridge bridge;
+          final controller = MonitorController(
+            flags: const EngineFlags(engine: EngineMode.rust),
+            bridgeFactory: ({required clock, required latch}) =>
+                bridge = SyncEngineBridge(clock: clock),
+            clock: () => async.elapsed.inMilliseconds,
+            fallbackLatch: EngineFallbackLatch(),
+            playerFactory: _UriAwarePlayerFactory(behaviors, log),
+            sizedTextures: true,
+          );
+
+          controller.syncLayout(_intent(behaviors, resourceMode: 'balanced'));
+          async.flushMicrotasks();
+          async.elapse(const Duration(seconds: 1));
+          expect(
+            log.openedUris['cam-sub']!.single.path,
+            '/privado/cam-sub/sub',
+          );
+          expect(
+            log.openedUris['cam-main-only']!.single.path,
+            '/privado/cam-main-only/main',
+          );
+
+          controller.updateFocus('cam-sub');
+          async.flushMicrotasks();
+          expect(log.openedUris['cam-sub']!.length, 1);
+          expect(log.openedUris['cam-main-only']!.length, 1);
+          expect(controller.sessionFor('cam-sub')!.isBackground, isFalse);
+          expect(controller.sessionFor('cam-main-only')!.isBackground, isTrue);
+          expect(log.events, contains('cam-main-only:budget:nonref'));
+
+          controller.syncLayout(
+            _intent(
+              behaviors,
+              resourceMode: 'light',
+              television: true,
+              focusedCameraId: 'cam-sub',
+            ),
+          );
+          async.flushMicrotasks();
+          final layouts = bridge.batches
+              .expand((batch) => batch)
+              .whereType<ReplaceLayoutEvent>()
+              .toList();
+          expect(
+            layouts.last.settings.profile,
+            EngineAdmissionProfile.television,
+          );
+          expect(layouts.last.settings.resourceMode, EngineResourceMode.light);
+
+          controller.syncLayout(
+            _intent(
+              behaviors,
+              resourceMode: 'balanced',
+              manualMainStream: true,
+              focusedCameraId: 'cam-sub',
+            ),
+          );
+          async.flushMicrotasks();
+          async.elapse(const Duration(seconds: 1));
+
+          expect(log.openedUris['cam-sub']!.length, 2);
+          expect(log.openedUris['cam-sub']!.last.path, '/privado/cam-sub/main');
+          expect(log.openedUris['cam-main-only']!.length, 1);
+          expect(log.maxOpenCounts['cam-sub'], 1);
+
+          controller.dispose();
+          async.flushMicrotasks();
+          expect(async.pendingTimers, isEmpty);
+        });
+      });
+
+      test('simple mode focus upgrades focused camera to main stream after closing sub', () {
+        fakeAsync((async) {
+          final behaviors = {
+            'cam-1': _CameraBehavior('cam-1'),
+            'cam-2': _CameraBehavior('cam-2'),
+          };
+          final log = _FleetLog();
+          final controller = MonitorController(
+            flags: const EngineFlags(engine: EngineMode.rust),
+            bridgeFactory: ({required clock, required latch}) =>
+                SyncEngineBridge(clock: clock),
+            clock: () => async.elapsed.inMilliseconds,
+            fallbackLatch: EngineFallbackLatch(),
+            playerFactory: _UriAwarePlayerFactory(behaviors, log),
+          );
+
+          controller.syncLayout(_intent(behaviors, simpleMode: true));
+          async.flushMicrotasks();
+          async.elapse(const Duration(seconds: 1));
+          expect(log.openedUris['cam-1']!.single.path, '/privado/cam-1/sub');
+          expect(log.openedUris['cam-2']!.single.path, '/privado/cam-2/sub');
+
+          controller.syncLayout(
+            _intent(
+              behaviors,
+              simpleMode: true,
+              focusedCameraId: 'cam-1',
+              hiddenSlots: const {1},
+            ),
+          );
+          async.flushMicrotasks();
+          async.elapse(const Duration(seconds: 1));
+          expect(log.openedUris['cam-1']!.last.path, '/privado/cam-1/main');
+          expect(log.maxOpenCounts['cam-1'], 1);
+          expect(log.openCounts['cam-2'], 0);
+          expect(controller.sessionFor('cam-2'), isNull);
+
+          controller.syncLayout(_intent(behaviors, simpleMode: true));
+          async.flushMicrotasks();
+          async.elapse(const Duration(seconds: 1));
+          expect(log.openedUris['cam-1']!.last.path, '/privado/cam-1/sub');
+          expect(log.openCounts['cam-2'], 1);
+          expect(log.maxOpenCounts['cam-1'], 1);
+
+          controller.dispose();
+          async.flushMicrotasks();
+          expect(async.pendingTimers, isEmpty);
+        });
+      });
+
+      test('camera occupying two slots uses one session and the larger render box wins', () {
+        fakeAsync((async) {
+          final behaviors = {'cam-dup': _CameraBehavior('cam-dup')};
+          final log = _FleetLog();
+          final controller = MonitorController(
+            flags: const EngineFlags(engine: EngineMode.rust),
+            bridgeFactory: ({required clock, required latch}) =>
+                SyncEngineBridge(clock: clock),
+            clock: () => async.elapsed.inMilliseconds,
+            fallbackLatch: EngineFallbackLatch(),
+            playerFactory: _UriAwarePlayerFactory(behaviors, log),
+            sizedTextures: true,
+          );
+
+          controller.syncLayout(
+            _intent(behaviors, slotIds: const ['cam-dup', 'cam-dup']),
+          );
+          controller.resizeSlot(0, const Size(320, 180));
+          controller.resizeSlot(1, const Size(640, 360));
+          async.flushMicrotasks();
+          async.elapse(const Duration(seconds: 1));
+
+          expect(controller.sessions.length, 1);
+          expect(log.maxOpenCounts['cam-dup'], 1);
+          expect(log.openedUris['cam-dup']!.length, 1);
+          expect(log.events, contains('cam-dup:size:640x360'));
+
+          controller.dispose();
+          async.flushMicrotasks();
+          expect(async.pendingTimers, isEmpty);
+        });
+      });
+    },
+  );
+
+  group('Rust-only scheduling, backoff, health probes and latency resync', () {
+    test('transient failure reconnects strictly on Rust next_due_ms with zero legacy timers', () {
+      fakeAsync((async) {
+        final behaviors = {
+          'cam-1': _CameraBehavior('cam-1')
+            ..openError = 'connection refused sintético',
+        };
+        final log = _FleetLog();
+        final controller = MonitorController(
+          flags: const EngineFlags(engine: EngineMode.rust),
+          bridgeFactory: ({required clock, required latch}) =>
+              SyncEngineBridge(clock: clock),
+          clock: () => async.elapsed.inMilliseconds,
+          fallbackLatch: EngineFallbackLatch(),
+          playerFactory: _UriAwarePlayerFactory(behaviors, log),
+          jitterSeed: 7,
+        );
+
+        controller.syncLayout(_intent(behaviors));
+        async.flushMicrotasks();
+
+        final session = controller.sessionFor('cam-1')!;
+        expect(session.status.value, CameraPlaybackStatus.reconnecting);
+        expect(session.nextRetryDelay, isNotNull);
+        expect(session.firstFrameRendered.value, isFalse);
+        expect(async.pendingTimers, hasLength(1));
+
+        behaviors['cam-1']!.openError = null;
+        async.elapse(const Duration(seconds: 3));
+
+        expect(session.status.value, CameraPlaybackStatus.playing);
+        expect(session.firstFrameRendered.value, isTrue);
+        expect(session.reconnectAttempts, 1);
+        expect(session.generation, 2);
+        expect(session.error.value, isNull);
+        expect(log.maxOpenCounts['cam-1'], 1);
+        expect(async.pendingTimers.length, lessThanOrEqualTo(1));
+
+        controller.dispose();
+        async.flushMicrotasks();
+        expect(async.pendingTimers, isEmpty);
+      });
+    });
+
+    test('on-demand ProbeHealth detects stall and latency resync driven solely by Rust', () {
+      fakeAsync((async) {
+        final behaviors = {'cam-1': _CameraBehavior('cam-1')};
+        final log = _FleetLog();
+        final controller = MonitorController(
+          flags: const EngineFlags(engine: EngineMode.rust),
+          bridgeFactory: ({required clock, required latch}) =>
+              SyncEngineBridge(clock: clock),
+          clock: () => async.elapsed.inMilliseconds,
+          fallbackLatch: EngineFallbackLatch(),
+          playerFactory: _UriAwarePlayerFactory(behaviors, log),
+          jitterSeed: 3,
+        );
+
+        controller.syncLayout(_intent(behaviors, liveTuning: true));
+        async.flushMicrotasks();
+        final session = controller.sessionFor('cam-1')!;
+        expect(session.firstFrameRendered.value, isTrue);
+        expect(session.generation, 1);
+
+        behaviors['cam-1']!.bufferedSeconds = 6.0;
+        async.elapse(const Duration(seconds: 5));
+        expect(log.events, contains('cam-1:open:/privado/cam-1/sub'));
+        expect(session.generation, 1);
+
+        async.elapse(const Duration(seconds: 5));
+        expect(session.status.value, CameraPlaybackStatus.reconnecting);
+        expect(session.error.value, 'Atualizando a imagem para o ao vivo.');
+
+        behaviors['cam-1']!.bufferedSeconds = 0.2;
+        async.elapse(const Duration(seconds: 3));
+        expect(session.status.value, CameraPlaybackStatus.playing);
+        expect(session.firstFrameRendered.value, isTrue);
+        expect(session.generation, 2);
+
+        behaviors['cam-1']!.completed = true;
+        async.elapse(const Duration(seconds: 5));
+        expect(session.status.value, CameraPlaybackStatus.reconnecting);
+        expect(session.error.value, contains('parou de responder'));
+
+        controller.dispose();
+        async.flushMicrotasks();
+        expect(async.pendingTimers, isEmpty);
+      });
+    });
+  });
+
+  group('late credential resolution, denied auth and privacy (C2)', () {
+    test('credentials resolve lazily only at OpenEffect, 401/missingSecret stay stable without leaking secrets', () {
+      fakeAsync((async) {
+        final behaviors = {
+          'cam-auth': _CameraBehavior('cam-auth')
+            ..openError = '401 Unauthorized',
+          'cam-vault': _CameraBehavior('cam-vault')
+            ..resolveFailure = EngineEffectOutcome.missingSecret,
+        };
+        final log = _FleetLog();
+        late SyncEngineBridge bridge;
+        final controller = MonitorController(
+          flags: const EngineFlags(engine: EngineMode.rust),
+          bridgeFactory: ({required clock, required latch}) =>
+              bridge = SyncEngineBridge(clock: clock),
+          clock: () => async.elapsed.inMilliseconds,
+          fallbackLatch: EngineFallbackLatch(),
+          playerFactory: _UriAwarePlayerFactory(behaviors, log),
+        );
+
+        controller.syncLayout(_intent(behaviors, active: false));
+        async.flushMicrotasks();
+        expect(behaviors['cam-auth']!.resolveCalls, 0);
+        expect(behaviors['cam-vault']!.resolveCalls, 0);
+
+        controller.setLifecycleActive(true);
+        async.flushMicrotasks();
+        async.elapse(const Duration(seconds: 1));
+
+        expect(behaviors['cam-auth']!.resolveCalls, 1);
+        expect(behaviors['cam-vault']!.resolveCalls, 1);
+        expect(log.openedUris['cam-vault'], isNull);
+
+        final authSession = controller.sessionFor('cam-auth')!;
+        final vaultSession = controller.sessionFor('cam-vault')!;
+        expect(authSession.status.value, CameraPlaybackStatus.error);
+        expect(authSession.authenticationFailed, isTrue);
+        expect(authSession.nextRetryDelay, isNull);
+        expect(vaultSession.status.value, CameraPlaybackStatus.error);
+        expect(vaultSession.authenticationFailed, isTrue);
+        expect(vaultSession.nextRetryDelay, isNull);
+
+        final serializedBridge = jsonEncode([
+          for (final batch in bridge.batches)
+            [for (final event in batch) event.toJson()],
+        ]);
+        final serializedDiag = jsonEncode(
+          controller.diagnostics.value.toJson(),
+        );
+        final allOutputs = [
+          serializedBridge,
+          serializedDiag,
+          authSession.error.value ?? '',
+          vaultSession.error.value ?? '',
+        ].join(' ');
+        for (final secret in const [
+          'segredo-sintetico-nao-vazar',
+          'operador-privado',
+          '192.0.2.',
+          '/privado/',
+          'Camera Privada',
+          'cam-auth',
+          'cam-vault',
+        ]) {
+          expect(allOutputs.contains(secret), isFalse, reason: secret);
+        }
+
+        async.elapse(const Duration(seconds: 30));
+        expect(behaviors['cam-auth']!.resolveCalls, 1);
+        expect(behaviors['cam-vault']!.resolveCalls, 1);
+
+        behaviors['cam-vault']!.resolveFailure = null;
+        vaultSession.start();
+        async.flushMicrotasks();
+        async.elapse(const Duration(seconds: 1));
+        expect(vaultSession.status.value, CameraPlaybackStatus.playing);
+        expect(vaultSession.firstFrameRendered.value, isTrue);
+        expect(vaultSession.authenticationFailed, isFalse);
+
+        controller.dispose();
+        async.flushMicrotasks();
+        expect(async.pendingTimers, isEmpty);
+      });
+    });
+
+    test('new revision invalidates in-flight credential resolution before player creation', () {
+      fakeAsync((async) {
+        final hold = Completer<ResolvedCameraOpen>();
+        final behaviors = {
+          'cam-1': _CameraBehavior('cam-1')..holdResolve = hold,
+        };
+        final log = _FleetLog();
+        final controller = MonitorController(
+          flags: const EngineFlags(engine: EngineMode.rust),
+          bridgeFactory: ({required clock, required latch}) =>
+              SyncEngineBridge(clock: clock),
+          clock: () => async.elapsed.inMilliseconds,
+          fallbackLatch: EngineFallbackLatch(),
+          playerFactory: _UriAwarePlayerFactory(behaviors, log),
+        );
+
+        controller.syncLayout(
+          _intent(behaviors, revisionOverrides: const {'cam-1': 1}),
+        );
+        async.flushMicrotasks();
+        expect(behaviors['cam-1']!.resolveCalls, 1);
+        expect(log.openedUris['cam-1'], isNull);
+
+        behaviors['cam-1']!.holdResolve = null;
+        behaviors['cam-1']!.password = 'nova-senha-sintetica';
+        controller.syncLayout(
+          _intent(behaviors, revisionOverrides: const {'cam-1': 2}),
+        );
+        async.flushMicrotasks();
+
+        hold.complete(
+          ResolvedCameraReady(
+            camera: behaviors['cam-1']!.device(),
+            password: 'senha-obsoleta',
+            defaultPort: 554,
+          ),
+        );
+        async.flushMicrotasks();
+        async.elapse(const Duration(seconds: 1));
+
+        expect(
+          controller.sessionFor('cam-1')!.firstFrameRendered.value,
+          isTrue,
+        );
+        expect(log.openedUris['cam-1'], hasLength(1));
+        expect(
+          log.openedUris['cam-1']!.single.userInfo,
+          contains('nova-senha-sintetica'),
+        );
+        expect(
+          log.openedUris['cam-1']!.single.userInfo.contains('senha-obsoleta'),
+          isFalse,
+        );
+
+        controller.dispose();
+        async.flushMicrotasks();
+        expect(async.pendingTimers, isEmpty);
+      });
+    });
+
+    test('404 not found and unsupported codec timeout stay stable without retry loops', () {
+      fakeAsync((async) {
+        final behaviors = {
+          'cam-404': _CameraBehavior('cam-404')..openError = '404 Not Found',
+          'cam-codec': _CameraBehavior('cam-codec')
+            ..autoFrame = false
+            ..openError = 'unsupported codec h265',
+        };
+        final log = _FleetLog();
+        final controller = MonitorController(
+          flags: const EngineFlags(engine: EngineMode.rust),
+          bridgeFactory: ({required clock, required latch}) =>
+              SyncEngineBridge(clock: clock),
+          clock: () => async.elapsed.inMilliseconds,
+          fallbackLatch: EngineFallbackLatch(),
+          playerFactory: _UriAwarePlayerFactory(behaviors, log),
+          firstFrameTimeout: const Duration(seconds: 2),
+        );
+
+        controller.syncLayout(_intent(behaviors));
+        async.flushMicrotasks();
+        async.elapse(const Duration(seconds: 1));
+
+        final notFound = controller.sessionFor('cam-404')!;
+        final codec = controller.sessionFor('cam-codec')!;
+        expect(notFound.status.value, CameraPlaybackStatus.error);
+        expect(notFound.authenticationFailed, isFalse);
+        expect(notFound.nextRetryDelay, isNull);
+        expect(codec.firstFrameRendered.value, isFalse);
+
+        async.elapse(const Duration(seconds: 3));
+        expect(codec.status.value, CameraPlaybackStatus.error);
+        expect(codec.nextRetryDelay, isNull);
+        expect(log.openedUris['cam-404']!.length, 1);
+        expect(log.openedUris['cam-codec']!.length, 1);
+        expect(async.pendingTimers, isEmpty);
+
+        controller.dispose();
+        async.flushMicrotasks();
+        expect(async.pendingTimers, isEmpty);
+      });
+    });
+  });
+
+  group('no premature ready and retired generation / op_id filtering (C2)', () {
+    test('playing and non-renderable frame signal never announce ready prematurely', () {
+      fakeAsync((async) {
+        final behaviors = {
+          'cam-1': _CameraBehavior('cam-1')
+            ..autoFrame = false
+            ..initialRect = Rect.zero,
+        };
+        final log = _FleetLog();
+        final factory = _FleetPlayerFactory(behaviors, log)
+          ..expectCamera('cam-1');
+        final controller = MonitorController(
+          flags: const EngineFlags(engine: EngineMode.rust),
+          bridgeFactory: ({required clock, required latch}) =>
+              SyncEngineBridge(clock: clock),
+          clock: () => async.elapsed.inMilliseconds,
+          fallbackLatch: EngineFallbackLatch(),
+          playerFactory: factory,
+        );
+
+        controller.syncLayout(_intent(behaviors));
+        async.flushMicrotasks();
+
+        final session = controller.sessionFor('cam-1')!;
+        final player = log.playersByCamera['cam-1']!.single;
+        expect(session.status.value, CameraPlaybackStatus.playing);
+        expect(session.firstFrameRendered.value, isFalse);
+
+        player.emitFrameSignal(rect: Rect.zero, width: 1280, height: 720);
+        async.flushMicrotasks();
+        expect(session.firstFrameRendered.value, isFalse);
+
+        player.updateRenderable(
+          rect: const Rect.fromLTWH(0, 0, 1280, 720),
+          width: 0,
+          height: 720,
+        );
+        async.flushMicrotasks();
+        expect(session.firstFrameRendered.value, isFalse);
+
+        player.updateRenderable(
+          rect: const Rect.fromLTWH(0, 0, 1280, 720),
+          width: 1280,
+          height: 720,
+        );
+        async.flushMicrotasks();
+        expect(session.firstFrameRendered.value, isTrue);
+        expect(session.status.value, CameraPlaybackStatus.playing);
+
+        controller.dispose();
+        async.flushMicrotasks();
+        expect(async.pendingTimers, isEmpty);
+      });
+    });
+
+    test(
+      'late events and duplicate op_id from retired generation are ignored',
+      () {
+        fakeAsync((async) {
+          final behaviors = {
+            'cam-1': _CameraBehavior('cam-1')..autoFrame = false,
+          };
+          final log = _FleetLog();
+          final factory = _FleetPlayerFactory(behaviors, log)
+            ..expectCamera('cam-1')
+            ..expectCamera('cam-1');
+          late FakeEngineBridge bridge;
+          final controller = MonitorController(
+            flags: const EngineFlags(engine: EngineMode.rust),
+            bridgeFactory: ({required clock, required latch}) =>
+                bridge = FakeEngineBridge(latch: latch),
+            clock: () => async.elapsed.inMilliseconds,
+            fallbackLatch: EngineFallbackLatch(),
+            playerFactory: factory,
+          );
+
+          controller.syncLayout(_intent(behaviors));
+          async.flushMicrotasks();
+          final layout = bridge.flush().whereType<ReplaceLayoutEvent>().single;
+
+          final openGen1 = OpenEffect(
+            EngineTarget(
+              session: EngineId.of(1),
+              generation: EngineId.of(1),
+              op: EngineId.of(1),
+            ),
+            source: layout.slots.single.source,
+            revision: layout.slots.single.revision,
+            stream: EngineStreamKind.sub,
+            options: const EngineOpenOptions(
+              bufferBytes: 512 * 1024,
+              liveTuning: false,
+            ),
+            deadlineMs: 8000,
+          );
+          bridge.emit(
+            EngineStepOutput(seq: bridge.nextSeq(), effects: [openGen1]),
+          );
+          bridge.emit(
+            EngineStepOutput(seq: bridge.nextSeq(), effects: [openGen1]),
+          );
+          async.flushMicrotasks();
+          expect(log.playersByCamera['cam-1'], hasLength(1));
+          final gen1Player = log.playersByCamera['cam-1']!.single;
+
+          bridge.emit(
+            EngineStepOutput(
+              seq: bridge.nextSeq(),
+              effects: [
+                CloseEffect(
+                  EngineTarget(
+                    session: EngineId.of(1),
+                    generation: EngineId.of(1),
+                    op: EngineId.of(2),
+                  ),
+                ),
+              ],
+            ),
+          );
+          async.flushMicrotasks();
+          expect(gen1Player.isDisposed, isTrue);
+
+          behaviors['cam-1']!.autoFrame = true;
+          bridge.emit(
+            EngineStepOutput(
+              seq: bridge.nextSeq(),
+              effects: [
+                OpenEffect(
+                  EngineTarget(
+                    session: EngineId.of(1),
+                    generation: EngineId.of(2),
+                    op: EngineId.of(3),
+                  ),
+                  source: layout.slots.single.source,
+                  revision: layout.slots.single.revision,
+                  stream: EngineStreamKind.sub,
+                  options: const EngineOpenOptions(
+                    bufferBytes: 512 * 1024,
+                    liveTuning: false,
+                  ),
+                  deadlineMs: 16000,
+                ),
+                PublishStateEffect(
+                  pendingOpens: 0,
+                  sessions: [
+                    EngineSessionView(
+                      session: EngineId.of(1),
+                      source: layout.slots.single.source,
+                      generation: EngineId.of(2),
+                      status: EngineSessionStatus.playing,
+                      ready: true,
+                      frameSignal: true,
+                      stream: EngineStreamKind.sub,
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          );
+          async.flushMicrotasks();
+          bridge.emit(
+            EngineStepOutput(
+              seq: bridge.nextSeq(),
+              effects: [
+                PublishStateEffect(
+                  pendingOpens: 0,
+                  sessions: [
+                    EngineSessionView(
+                      session: EngineId.of(1),
+                      source: layout.slots.single.source,
+                      generation: EngineId.of(2),
+                      status: EngineSessionStatus.playing,
+                      ready: true,
+                      frameSignal: true,
+                      stream: EngineStreamKind.sub,
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          );
+          async.flushMicrotasks();
+
+          final session = controller.sessionFor('cam-1')!;
+          expect(session.generation, 2);
+          expect(session.firstFrameRendered.value, isTrue);
+          bridge.flush();
+
+          gen1Player.emitFrameSignal(
+            rect: const Rect.fromLTWH(0, 0, 1280, 720),
+            width: 1280,
+            height: 720,
+          );
+          bridge.emit(
+            EngineStepOutput(
+              seq: bridge.nextSeq(),
+              effects: [
+                SetDecodeBudgetEffect(
+                  EngineTarget(
+                    session: EngineId.of(1),
+                    generation: EngineId.of(1),
+                    op: EngineId.of(4),
+                  ),
+                  EngineSkipFrame.nonRef,
+                ),
+                ProbeHealthEffect(
+                  EngineTarget(
+                    session: EngineId.of(1),
+                    generation: EngineId.of(1),
+                    op: EngineId.of(5),
+                  ),
+                ),
+                PublishStateEffect(
+                  pendingOpens: 0,
+                  sessions: [
+                    EngineSessionView(
+                      session: EngineId.of(1),
+                      source: layout.slots.single.source,
+                      generation: EngineId.of(1),
+                      status: EngineSessionStatus.error,
+                      ready: false,
+                      frameSignal: false,
+                      stream: EngineStreamKind.sub,
+                      failure: EngineFailureCause.authentication,
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          );
+          async.flushMicrotasks();
+
+          expect(bridge.flush(), isEmpty);
+          expect(session.generation, 2);
+          expect(session.status.value, CameraPlaybackStatus.playing);
+          expect(session.firstFrameRendered.value, isTrue);
+          expect(session.error.value, isNull);
+          expect(session.isBackground, isFalse);
+
+          controller.dispose();
+          async.flushMicrotasks();
+          expect(async.pendingTimers, isEmpty);
+        });
+      },
+    );
+  });
+
+  group('lifecycle pause/resume and clean shutdown', () {
+    test('pause closes active players and resume reopens healthy cameras while keeping permanent errors', () {
+      fakeAsync((async) {
+        final behaviors = {
+          'cam-ok': _CameraBehavior('cam-ok'),
+          'cam-auth': _CameraBehavior('cam-auth')..openError = '401',
+        };
+        final log = _FleetLog();
+        final controller = MonitorController(
+          flags: const EngineFlags(engine: EngineMode.rust),
+          bridgeFactory: ({required clock, required latch}) =>
+              SyncEngineBridge(clock: clock),
+          clock: () => async.elapsed.inMilliseconds,
+          fallbackLatch: EngineFallbackLatch(),
+          playerFactory: _UriAwarePlayerFactory(behaviors, log),
+        );
+
+        controller.syncLayout(_intent(behaviors));
+        async.flushMicrotasks();
+        async.elapse(const Duration(seconds: 1));
+        expect(
+          controller.sessionFor('cam-ok')!.firstFrameRendered.value,
+          isTrue,
+        );
+        expect(
+          controller.sessionFor('cam-auth')!.status.value,
+          CameraPlaybackStatus.error,
+        );
+        expect(log.openedUris['cam-auth']!.length, 1);
+
+        controller.setLifecycleActive(false);
+        async.flushMicrotasks();
+        expect(log.openCounts['cam-ok'], 0);
+        expect(
+          controller.sessionFor('cam-ok')!.status.value,
+          CameraPlaybackStatus.paused,
+        );
+        expect(
+          controller.sessionFor('cam-ok')!.firstFrameRendered.value,
+          isFalse,
+        );
+        expect(async.pendingTimers, isEmpty);
+
+        controller.setLifecycleActive(true);
+        async.flushMicrotasks();
+        async.elapse(const Duration(seconds: 1));
+        expect(
+          controller.sessionFor('cam-ok')!.firstFrameRendered.value,
+          isTrue,
+        );
+        expect(log.openCounts['cam-ok'], 1);
+        expect(log.openedUris['cam-auth']!.length, 1);
+        expect(
+          controller.sessionFor('cam-auth')!.status.value,
+          CameraPlaybackStatus.error,
+        );
+
+        controller.dispose();
+        async.flushMicrotasks();
+        expect(log.openCounts['cam-ok'], 0);
+        expect(async.pendingTimers, isEmpty);
+      });
+    });
+  });
+
+  group('MonitorPage widget integration across legacy, shadow and rust', () {
+    Future<AppStore> makeStore(Map<String, _CameraBehavior> behaviors) async {
+      final cameras = [for (final b in behaviors.values) b.device()];
+      final repo = MemoryRepository()
+        ..value = AppConfiguration(
+          cameras: cameras,
+          slotCameraIds: cameras.map((c) => c.id).toList(),
+          layoutId: 'GRID_4',
+          simpleMode: false,
+          tutorialCompleted: true,
+        );
+      final creds = MemoryCredentials();
+      for (final b in behaviors.values) {
+        if (b.password case final secret?) {
+          await creds.write(b.id, secret);
+        }
+      }
+      final store = AppStore(repository: repo, credentials: creds);
+      await store.load();
+      return store;
+    }
+
+    testWidgets(
+      'MonitorPage in rust mode runs one real Rust engine, supports focus and HD/SD and rolls back cleanly on bridge failure',
+      (tester) async {
+        tester.view.devicePixelRatio = 1;
+        tester.view.physicalSize = const Size(1280, 800);
+        addTearDown(tester.view.reset);
+
+        final behaviors = {
+          for (var i = 0; i < 4; i++) 'cam-$i': _CameraBehavior('cam-$i'),
+        };
+        final store = await makeStore(behaviors);
+        addTearDown(store.dispose);
+        final log = _FleetLog();
+        final diagHistory = <MonitorEngineDiagnostics>[];
+        var bridgeCount = 0;
+        late SyncEngineBridge bridge;
+        final latch = EngineFallbackLatch();
+
+        await tester.pumpWidget(
+          AppScope(
+            store: store,
+            child: MaterialApp(
+              home: MonitorPage(
+                onExit: () {},
+                onConfigure: () {},
+                now: tester.binding.clock.now,
+                engineFlags: const EngineFlags(engine: EngineMode.rust),
+                fallbackLatch: latch,
+                engineClock: () =>
+                    tester.binding.clock.now().millisecondsSinceEpoch,
+                bridgeFactory: ({required clock, required latch}) {
+                  bridgeCount++;
+                  return bridge = SyncEngineBridge(clock: clock);
+                },
+                playerFactory: _UriAwarePlayerFactory(behaviors, log),
+                onDiagnostics: diagHistory.add,
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+        await tester.pump(const Duration(seconds: 1));
+        await tester.pump();
+
+        expect(bridgeCount, 1);
+        expect(diagHistory.last.requestedMode, EngineMode.rust);
+        expect(diagHistory.last.effectiveMode, EngineMode.rust);
+        expect(find.byType(Video, skipOffstage: false), findsNWidgets(4));
+        for (final id in behaviors.keys) {
+          expect(log.maxOpenCounts[id], 1);
+          expect(log.openedUris[id]!.single.path, '/privado/$id/sub');
+        }
+
+        await tester.tap(find.byKey(const ValueKey('monitor-camera-slot-0')));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 200));
+        expect(find.byType(Video), findsOneWidget);
+        for (final id in behaviors.keys) {
+          expect(log.openedUris[id]!.length, 1);
+        }
+
+        await tester.tap(find.byKey(const ValueKey('monitor-stream-hd')));
+        await tester.pump();
+        await tester.pump(const Duration(seconds: 1));
+        await tester.pump();
+        for (final id in behaviors.keys) {
+          expect(log.openedUris[id]!.last.path, '/privado/$id/main');
+          expect(log.maxOpenCounts[id], 1);
+        }
+
+        await tester.binding.handlePopRoute();
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 200));
+        expect(find.byType(Video), findsNWidgets(4));
+        expect(bridge.state, EngineBridgeState.ready);
+
+        await tester.pumpWidget(const SizedBox());
+        await tester.pump();
+        for (final id in behaviors.keys) {
+          expect(log.openCounts[id], 0);
+        }
+        expect(tester.takeException(), isNull);
+      },
+    );
+
+    testWidgets(
+      'MonitorPage in rust mode rolls back automatically when bridge fails mid-session',
+      (tester) async {
+        tester.view.devicePixelRatio = 1;
+        tester.view.physicalSize = const Size(1280, 800);
+        addTearDown(tester.view.reset);
+
+        final behaviors = {
+          'cam-0': _CameraBehavior('cam-0'),
+          'cam-1': _CameraBehavior('cam-1'),
+        };
+        final store = await makeStore(behaviors);
+        addTearDown(store.dispose);
+        final log = _FleetLog();
+        final diagHistory = <MonitorEngineDiagnostics>[];
+        late FakeEngineBridge bridge;
+        final latch = EngineFallbackLatch();
+
+        await tester.pumpWidget(
+          AppScope(
+            store: store,
+            child: MaterialApp(
+              home: MonitorPage(
+                onExit: () {},
+                onConfigure: () {},
+                now: tester.binding.clock.now,
+                engineFlags: const EngineFlags(engine: EngineMode.rust),
+                fallbackLatch: latch,
+                engineClock: () =>
+                    tester.binding.clock.now().millisecondsSinceEpoch,
+                bridgeFactory: ({required clock, required latch}) =>
+                    bridge = FakeEngineBridge(latch: latch),
+                playerFactory: _UriAwarePlayerFactory(behaviors, log),
+                onDiagnostics: diagHistory.add,
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+        final layout = bridge.flush().whereType<ReplaceLayoutEvent>().single;
+        bridge.emit(
+          EngineStepOutput(
+            seq: bridge.nextSeq(),
+            effects: [
+              for (var i = 0; i < 2; i++)
+                OpenEffect(
+                  EngineTarget(
+                    session: EngineId.of(i + 1),
+                    generation: EngineId.of(1),
+                    op: EngineId.of(i + 1),
+                  ),
+                  source: layout.slots[i].source,
+                  revision: layout.slots[i].revision,
+                  stream: EngineStreamKind.sub,
+                  options: const EngineOpenOptions(
+                    bufferBytes: 512 * 1024,
+                    liveTuning: false,
+                  ),
+                  deadlineMs: 8000,
+                ),
+            ],
+          ),
+        );
+        await tester.pump();
+        expect(log.openCounts['cam-0'], 1);
+        expect(log.openCounts['cam-1'], 1);
+
+        bridge.fail(
+          EngineFallbackReason.stepFailed,
+          status: EngineStatus.internal,
+        );
+        await _settleUntil(
+          tester,
+          () => find.byType(Video, skipOffstage: false).evaluate().length == 2,
+        );
+
+        expect(diagHistory.last.requestedMode, EngineMode.rust);
+        expect(diagHistory.last.effectiveMode, EngineMode.legacy);
+        expect(
+          diagHistory.last.fallbackReason,
+          EngineFallbackReason.stepFailed,
+        );
+        expect(diagHistory.last.fellBack, isTrue);
+        expect(find.byType(Video, skipOffstage: false), findsNWidgets(2));
+        expect(log.maxOpenCounts['cam-0'], 1);
+        expect(log.maxOpenCounts['cam-1'], 1);
+
+        await tester.pumpWidget(const SizedBox());
+        await tester.pump();
+        expect(log.openCounts['cam-0'], 0);
+        expect(log.openCounts['cam-1'], 0);
+        expect(tester.takeException(), isNull);
+      },
+    );
+
+    testWidgets(
+      'MonitorPage in shadow mode connects real configureLayout and never duplicates players',
+      (tester) async {
+        tester.view.devicePixelRatio = 1;
+        tester.view.physicalSize = const Size(1280, 800);
+        addTearDown(tester.view.reset);
+
+        final behaviors = {
+          'cam-0': _CameraBehavior('cam-0'),
+          'cam-1': _CameraBehavior('cam-1'),
+        };
+        final store = await makeStore(behaviors);
+        addTearDown(store.dispose);
+        final log = _FleetLog();
+        final bridges = <SyncEngineBridge>[];
+        final diagHistory = <MonitorEngineDiagnostics>[];
+
+        await tester.pumpWidget(
+          AppScope(
+            store: store,
+            child: MaterialApp(
+              home: MonitorPage(
+                onExit: () {},
+                onConfigure: () {},
+                now: tester.binding.clock.now,
+                engineFlags: const EngineFlags(engine: EngineMode.shadow),
+                fallbackLatch: EngineFallbackLatch(),
+                engineClock: () =>
+                    tester.binding.clock.now().millisecondsSinceEpoch,
+                bridgeFactory: ({required clock, required latch}) {
+                  final b = SyncEngineBridge(clock: clock);
+                  bridges.add(b);
+                  return b;
+                },
+                playerFactory: _UriAwarePlayerFactory(behaviors, log),
+                onDiagnostics: diagHistory.add,
+              ),
+            ),
+          ),
+        );
+        await _settleUntil(
+          tester,
+          () =>
+              log.maxOpenCounts['cam-0'] == 1 &&
+              log.maxOpenCounts['cam-1'] == 1,
+        );
+
+        expect(diagHistory.last.requestedMode, EngineMode.shadow);
+        expect(diagHistory.last.effectiveMode, EngineMode.shadow);
+        expect(bridges, hasLength(1));
+        expect(log.maxOpenCounts['cam-0'], 1);
+        expect(log.maxOpenCounts['cam-1'], 1);
+
+        await tester.tap(find.byKey(const ValueKey('monitor-camera-slot-0')));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 200));
+
+        final layouts = bridges.single.batches
+            .expand((batch) => batch)
+            .whereType<ReplaceLayoutEvent>()
+            .toList();
+        expect(layouts, isNotEmpty);
+        expect(layouts.last.focus, isNotNull);
+
+        await tester.pumpWidget(const SizedBox());
+        await tester.pump();
+        expect(tester.takeException(), isNull);
+      },
+    );
+
+    testWidgets('MonitorPage in legacy mode never touches bridge factory', (
+      tester,
+    ) async {
+      final behaviors = {'cam-0': _CameraBehavior('cam-0')};
+      final store = await makeStore(behaviors);
+      addTearDown(store.dispose);
+      final log = _FleetLog();
+      var bridgeCalls = 0;
+      final diagHistory = <MonitorEngineDiagnostics>[];
+
+      await tester.pumpWidget(
+        AppScope(
+          store: store,
+          child: MaterialApp(
+            home: MonitorPage(
+              onExit: () {},
+              onConfigure: () {},
+              now: tester.binding.clock.now,
+              engineFlags: const EngineFlags(engine: EngineMode.legacy),
+              bridgeFactory: ({required clock, required latch}) {
+                bridgeCalls++;
+                return SyncEngineBridge(clock: clock);
+              },
+              playerFactory: _UriAwarePlayerFactory(behaviors, log),
+              onDiagnostics: diagHistory.add,
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+
+      expect(bridgeCalls, 0);
+      expect(diagHistory.single.requestedMode, EngineMode.legacy);
+      expect(diagHistory.single.effectiveMode, EngineMode.legacy);
+      expect(log.maxOpenCounts['cam-0'], 1);
+
+      await tester.pumpWidget(const SizedBox());
+      await tester.pump();
+      expect(log.openCounts['cam-0'], 0);
+      expect(tester.takeException(), isNull);
+    });
+
+    test('standalone RtspSession for previews and probes stays legacy without second owner', () async {
+      expect(EngineFlags.current.engine, EngineMode.rust);
+      final behaviors = {'preview-1': _CameraBehavior('preview-1')};
+      final log = _FleetLog();
+      final session = RtspSession(
+        camera: behaviors['preview-1']!.device(),
+        password: null,
+        defaultPort: 554,
+        bufferMs: 250,
+        useMainStream: true,
+        retryEnabled: false,
+        playerFactory: _UriAwarePlayerFactory(behaviors, log),
+      );
+      final metrics = SessionMetrics(
+        enabled: false,
+        addTimings: (_) {},
+        removeTimings: (_) {},
+      );
+      session.attachMetrics(metrics.track());
+      await session.start();
+      expect(session.firstFrameRendered.value, isTrue);
+      expect(log.maxOpenCounts['preview-1'], 1);
+      expect(log.openCounts['preview-1'], 1);
+      await session.disposeSession();
+      metrics.dispose();
+      expect(log.openCounts['preview-1'], 0);
+    });
+  });
+}
+
+Future<void> _settleUntil(
+  WidgetTester tester,
+  bool Function() predicate,
+) async {
+  for (var attempt = 0; attempt < 25; attempt++) {
+    await tester.pump();
+    if (predicate()) return;
+    await tester.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 40)),
+    );
+    await tester.pump(const Duration(milliseconds: 200));
+    await tester.pump();
+    if (predicate()) return;
+  }
+}
