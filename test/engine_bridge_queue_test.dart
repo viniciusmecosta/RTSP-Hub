@@ -172,4 +172,78 @@ void main() {
     await bridge.shutdown();
     await second.shutdown();
   });
+
+  test(
+    'a replaced layout keeps same-source sizes after it and drops others',
+    () {
+      ReplaceLayoutEvent sources(int revision, List<int> ids) =>
+          ReplaceLayoutEvent(
+            pageRevision: EngineId.of(revision),
+            slots: [
+              for (final id in ids)
+                EngineSlot(
+                  source: EngineId.of(id),
+                  visible: true,
+                  hasSubStream: false,
+                  revision: EngineId.of(1),
+                ),
+            ],
+          );
+      final queue = EngineEventQueue()
+        ..add(const ResizeEvent(slot: 2, width: 9, height: 9))
+        ..add(sources(1, [1, 2]))
+        ..add(ClosedEvent(_target(7)))
+        ..add(const ResizeEvent(slot: 0, width: 200, height: 100))
+        ..add(const ResizeEvent(slot: 1, width: 300, height: 100));
+      expect(queue.add(sources(2, [1, 5])), EngineAdmission.coalesced);
+      expect(queue.add(sources(1, [9])), EngineAdmission.coalesced);
+      final events = queue.drain();
+      expect(events.map((e) => e.runtimeType), [
+        ResizeEvent,
+        ClosedEvent,
+        ReplaceLayoutEvent,
+        ResizeEvent,
+      ]);
+      expect((events[2] as ReplaceLayoutEvent).pageRevision, EngineId.of(2));
+      expect((events.last as ResizeEvent).slot, 0);
+    },
+  );
+
+  test('a terminal sample keeps control priority across pause', () {
+    final queue = EngineEventQueue()
+      ..add(SampleEvent(_target(1), endOfStream: true))
+      ..add(SampleEvent(_target(1), positionMs: 5))
+      ..add(const LifecycleEvent(active: false));
+    final events = queue.drain();
+    expect(events, hasLength(2));
+    expect((events.first as SampleEvent).endOfStream, isTrue);
+    expect(events.first.isControl, isTrue);
+  });
+
+  test('invalid events are refused at admission without freezing', () {
+    final queue = EngineEventQueue();
+    expect(
+      queue.add(const ResizeEvent(slot: 256, width: 1, height: 1)),
+      EngineAdmission.invalid,
+    );
+    expect(
+      queue.add(const ResizeEvent(slot: 0, width: 70000, height: 1)),
+      EngineAdmission.invalid,
+    );
+    expect(queue.frozen, isFalse);
+    expect(queue.isEmpty, isTrue);
+  });
+
+  test('fake bridge drains every pending batch before shutdown', () async {
+    final bridge = FakeEngineBridge();
+    await bridge.start(EngineConfig(epoch: EngineId.of(1)));
+    for (var i = 1; i <= 160; i++) {
+      bridge.submit(ClosedEvent(_target(i)));
+    }
+    await Future.wait([bridge.shutdown(), bridge.shutdown()]);
+    final sent = bridge.sentBatches.expand((batch) => batch).toList();
+    expect(sent.whereType<ClosedEvent>(), hasLength(160));
+    expect(sent.last, isA<ShutdownEvent>());
+    expect(bridge.sentBatches.every((b) => b.length <= 64), isTrue);
+  });
 }

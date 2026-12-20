@@ -19,6 +19,11 @@ extension type const EngineId._(String decimal) {
   }
 
   bool get isZero => decimal == '0';
+
+  int compareTo(EngineId other) {
+    final byLength = decimal.length.compareTo(other.decimal.length);
+    return byLength != 0 ? byLength : decimal.compareTo(other.decimal);
+  }
 }
 
 abstract interface class _WireEnum {
@@ -132,7 +137,8 @@ enum EngineFailureCause implements _WireEnum {
   missingSecret('missing_secret'),
   missingConfig('missing_config'),
   effectRejected('effect_rejected'),
-  generationExhausted('generation_exhausted');
+  generationExhausted('generation_exhausted'),
+  closeTimeout('close_timeout');
 
   const EngineFailureCause(this.wire);
   @override
@@ -144,6 +150,7 @@ final class EngineConfig {
     required this.epoch,
     this.firstFrameTimeoutMs = 8000,
     this.openTimeoutMs = 8000,
+    this.closeTimeoutMs = 10000,
     this.retryEnabled = true,
     this.liveTuning = false,
     this.sizedTextures = false,
@@ -157,6 +164,7 @@ final class EngineConfig {
       epoch: reader.id('epoch'),
       firstFrameTimeoutMs: reader.integer('first_frame_timeout_ms', 1),
       openTimeoutMs: reader.integer('open_timeout_ms', 1),
+      closeTimeoutMs: reader.integer('close_timeout_ms', 1),
       retryEnabled: reader.flag('retry_enabled'),
       liveTuning: reader.flag('live_tuning'),
       sizedTextures: reader.flag('sized_textures'),
@@ -172,6 +180,7 @@ final class EngineConfig {
   final EngineId epoch;
   final int firstFrameTimeoutMs;
   final int openTimeoutMs;
+  final int closeTimeoutMs;
   final bool retryEnabled;
   final bool liveTuning;
   final bool sizedTextures;
@@ -182,13 +191,14 @@ final class EngineConfig {
     'epoch': epoch.decimal,
     'first_frame_timeout_ms': firstFrameTimeoutMs,
     'open_timeout_ms': openTimeoutMs,
+    'close_timeout_ms': closeTimeoutMs,
     'retry_enabled': retryEnabled,
     'live_tuning': liveTuning,
     'sized_textures': sizedTextures,
     'jitter_seed': jitterSeed.decimal,
   };
 
-  Uint8List encode() => _encodeObject(toJson());
+  Uint8List encode() => _encodeValidated(toJson(), EngineConfig.fromJson);
 }
 
 final class EngineTarget {
@@ -345,6 +355,15 @@ sealed class EngineEvent {
 
   bool get isDroppable => false;
 
+  bool get isValid {
+    try {
+      EngineEvent.fromJson(toJson());
+      return true;
+    } on EngineFormatException {
+      return false;
+    }
+  }
+
   Object? get coalesceKey => null;
 
   Map<String, Object?> toJson();
@@ -500,10 +519,15 @@ final class SampleEvent extends EngineEvent {
   final int? bufferedMs;
 
   @override
-  bool get isDroppable => true;
+  bool get isControl => endOfStream;
 
   @override
-  Object? get coalesceKey => (SampleEvent, target.session, target.generation);
+  bool get isDroppable => !endOfStream;
+
+  @override
+  Object? get coalesceKey => endOfStream
+      ? (SampleEvent, target.session, target.generation, target.op)
+      : (SampleEvent, target.session, target.generation);
 
   @override
   Map<String, Object?> toJson() => {
@@ -635,12 +659,7 @@ final class EngineBatch {
     'events': [for (final event in events) event.toJson()],
   };
 
-  Uint8List encode() {
-    if (events.isEmpty || events.length > EngineLimits.maxEventsPerBatch) {
-      throw const EngineFormatException(EngineStatus.limit, 'batch.events');
-    }
-    return _encodeObject(toJson());
-  }
+  Uint8List encode() => _encodeValidated(toJson(), EngineBatch.fromJson);
 }
 
 final class EngineOpenOptions {
@@ -782,7 +801,7 @@ final class OpenEffect extends EngineEffect {
       revision: revision,
       stream: stream,
       options: parsed,
-      deadlineMs: reader.integer('deadline_ms', 0),
+      deadlineMs: reader.optionalInteger('deadline_ms', 0),
     );
   }
 
@@ -791,7 +810,7 @@ final class OpenEffect extends EngineEffect {
   final EngineId revision;
   final EngineStreamKind stream;
   final EngineOpenOptions options;
-  final int deadlineMs;
+  final int? deadlineMs;
 
   @override
   Map<String, Object?> toJson() => {
@@ -870,10 +889,12 @@ final class PublishStateEffect extends EngineEffect {
   const PublishStateEffect({
     required this.pendingOpens,
     required this.sessions,
+    this.recovery = false,
   });
 
   factory PublishStateEffect._read(_Reader reader) => PublishStateEffect(
     pendingOpens: reader.integer('pending_opens', 0, EngineLimits.maxCount),
+    recovery: reader.flag('recovery'),
     sessions: [
       for (final view in reader.objects('sessions', EngineLimits.maxSessions))
         EngineSessionView._read(view),
@@ -882,11 +903,13 @@ final class PublishStateEffect extends EngineEffect {
 
   final int pendingOpens;
   final List<EngineSessionView> sessions;
+  final bool recovery;
 
   @override
   Map<String, Object?> toJson() => {
     'type': 'publish_state',
     'pending_opens': pendingOpens,
+    'recovery': recovery,
     'sessions': [for (final view in sessions) view.toJson()],
   };
 }
@@ -927,12 +950,16 @@ final class EngineStepOutput {
     'next_due_ms': nextDueMs,
   };
 
-  Uint8List encode() => _encodeObject(toJson());
+  Uint8List encode() => _encodeValidated(toJson(), EngineStepOutput.fromJson);
 }
 
 const int _safe = EngineLimits.maxSafeInteger;
 
-Uint8List _encodeObject(Map<String, Object?> json) {
+Uint8List _encodeValidated(
+  Map<String, Object?> json,
+  Object Function(Map<String, Object?> json) validate,
+) {
+  validate(json);
   final bytes = utf8.encode(jsonEncode(json));
   if (bytes.length > EngineLimits.maxBatchBytes) {
     throw const EngineFormatException(EngineStatus.limit, 'bytes');
@@ -945,15 +972,71 @@ Map<String, Object?> _decodeObject(Uint8List bytes) {
     throw const EngineFormatException(EngineStatus.limit, 'bytes');
   }
   final Object? decoded;
+  final String text;
   try {
-    decoded = jsonDecode(utf8.decode(bytes));
+    text = utf8.decode(bytes);
+    decoded = jsonDecode(text);
   } on FormatException {
     throw const EngineFormatException(EngineStatus.format, 'json');
   }
   if (decoded is! Map<String, Object?>) {
     throw const EngineFormatException(EngineStatus.format, 'root');
   }
+  _rejectDuplicateKeys(text);
   return decoded;
+}
+
+void _rejectDuplicateKeys(String text) {
+  const quote = 0x22, backslash = 0x5C, comma = 0x2C, colon = 0x3A;
+  const openObject = 0x7B,
+      closeObject = 0x7D,
+      openList = 0x5B,
+      closeList = 0x5D;
+  final scopes = <Set<String>?>[];
+  var expectKey = false;
+  var index = 0;
+  while (index < text.length) {
+    final unit = text.codeUnitAt(index);
+    if (unit == quote) {
+      final start = index++;
+      var escaped = false;
+      while (text.codeUnitAt(index) != quote) {
+        if (text.codeUnitAt(index) == backslash) {
+          escaped = true;
+          index++;
+        }
+        index++;
+      }
+      index++;
+      if (expectKey) {
+        final raw = text.substring(start, index);
+        final key = escaped
+            ? jsonDecode(raw) as String
+            : raw.substring(1, raw.length - 1);
+        if (!scopes.last!.add(key)) {
+          throw const EngineFormatException(EngineStatus.format, 'duplicate');
+        }
+        expectKey = false;
+      }
+      continue;
+    }
+    switch (unit) {
+      case openObject:
+        scopes.add(<String>{});
+        expectKey = true;
+      case openList:
+        scopes.add(null);
+        expectKey = false;
+      case closeObject || closeList:
+        scopes.removeLast();
+        expectKey = false;
+      case comma:
+        expectKey = scopes.isNotEmpty && scopes.last != null;
+      case colon:
+        expectKey = false;
+    }
+    index++;
+  }
 }
 
 final class _Reader {

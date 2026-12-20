@@ -3,7 +3,7 @@ import 'dart:collection';
 import 'engine_abi.dart';
 import 'engine_envelope.dart';
 
-enum EngineAdmission { accepted, coalesced, dropped, rejected }
+enum EngineAdmission { accepted, coalesced, dropped, rejected, invalid }
 
 final class EngineEventQueue {
   EngineEventQueue({
@@ -25,9 +25,15 @@ final class EngineEventQueue {
 
   EngineAdmission add(EngineEvent event) {
     if (_frozen) return EngineAdmission.rejected;
+    if (!event.isValid) return EngineAdmission.invalid;
     if (event is LifecycleEvent && !event.active) _cancelDroppable();
     final key = event.coalesceKey;
-    if (key != null && _entries.containsKey(key)) {
+    final previous = key == null ? null : _entries[key];
+    if (key != null && previous != null) {
+      if (previous is ReplaceLayoutEvent && event is ReplaceLayoutEvent) {
+        _replaceLayout(previous, event);
+        return EngineAdmission.coalesced;
+      }
       _remove(key);
       _insert(key, event);
       return EngineAdmission.coalesced;
@@ -57,6 +63,32 @@ final class EngineEventQueue {
   }
 
   void freeze() => _frozen = true;
+
+  void _replaceLayout(ReplaceLayoutEvent previous, ReplaceLayoutEvent next) {
+    if (next.pageRevision.compareTo(previous.pageRevision) < 0) return;
+    final keys = _entries.keys.toList(growable: false);
+    final later = [
+      for (final key in keys.skip(keys.indexOf(ReplaceLayoutEvent) + 1))
+        if (_entries[key] case final ResizeEvent resize) (key, resize),
+    ];
+    for (final (key, _) in later) {
+      _remove(key);
+    }
+    _remove(ReplaceLayoutEvent);
+    _insert(ReplaceLayoutEvent, next);
+    for (final (key, resize) in later) {
+      if (_sameSource(previous, next, resize.slot)) _insert(key, resize);
+    }
+  }
+
+  static bool _sameSource(
+    ReplaceLayoutEvent previous,
+    ReplaceLayoutEvent next,
+    int slot,
+  ) =>
+      slot < previous.slots.length &&
+      slot < next.slots.length &&
+      previous.slots[slot].source == next.slots[slot].source;
 
   bool _fits(EngineEvent event) {
     if (event.isControl) {

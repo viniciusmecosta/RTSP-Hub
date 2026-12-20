@@ -41,6 +41,8 @@ final class IsolateEngineBridge implements EngineBridge {
   final Completer<EngineBridgeFailure?> _started = Completer();
   final Completer<void> _exited = Completer();
   Completer<void>? _drained;
+  Future<void>? _closing;
+  bool _shutdownSent = false;
 
   EngineBridgeState _state = EngineBridgeState.idle;
   EngineBridgeFailure? _failure;
@@ -94,46 +96,33 @@ final class IsolateEngineBridge implements EngineBridge {
         _fail(EngineFallbackReason.queueOverflow, rejected: event);
       case EngineAdmission.accepted || EngineAdmission.coalesced:
         _schedulePump();
-      case EngineAdmission.dropped:
+      case EngineAdmission.dropped || EngineAdmission.invalid:
         break;
     }
     return admission;
   }
 
   @override
-  Future<void> shutdown() async {
-    switch (_state) {
-      case EngineBridgeState.closed:
-        return;
-      case EngineBridgeState.closing:
-        return _exited.future;
-      case EngineBridgeState.idle:
-        _state = EngineBridgeState.closed;
-        _queue.freeze();
-        await _closeStreams();
-        return;
-      case EngineBridgeState.starting:
-        await _started.future;
-        return shutdown();
-      case EngineBridgeState.ready:
-        _state = EngineBridgeState.closing;
-        _alarm.cancel();
-        final drained = _drained = Completer<void>();
-        if (_queue.add(const ShutdownEvent()) == EngineAdmission.rejected) {
-          drained.complete();
-        } else {
-          _schedulePump();
-        }
-        await drained.future.timeout(
-          _timeouts.shutdown,
-          onTimeout: () => _fail(EngineFallbackReason.timeout),
-        );
-      case EngineBridgeState.failed:
-        _state = EngineBridgeState.closing;
+  Future<void> shutdown() => _closing ??= _close();
+
+  Future<void> _close() async {
+    if (_state == EngineBridgeState.starting) await _started.future;
+    if (_state == EngineBridgeState.ready) {
+      _state = EngineBridgeState.closing;
+      _alarm.cancel();
+      final drained = _drained = Completer<void>();
+      _schedulePump();
+      await drained.future.timeout(
+        _timeouts.shutdown,
+        onTimeout: () {
+          _fail(EngineFallbackReason.timeout);
+        },
+      );
     }
+    _state = EngineBridgeState.closing;
     _queue.freeze();
     _stopWorker();
-    if (_isolateStarted) {
+    if (_isolateStarted && !_exited.isCompleted) {
       await _exited.future.timeout(_timeouts.shutdown, onTimeout: () {});
     }
     _closePorts();
@@ -211,7 +200,7 @@ final class IsolateEngineBridge implements EngineBridge {
           return;
         }
         _inFlight = null;
-        _outputs.add(output);
+        if (!_outputs.isClosed) _outputs.add(output);
         if (_state == EngineBridgeState.ready) {
           _alarm.schedule(output.nextDueMs);
         }
@@ -242,16 +231,24 @@ final class IsolateEngineBridge implements EngineBridge {
     final admitting =
         _state == EngineBridgeState.ready ||
         _state == EngineBridgeState.closing;
-    if (!admitting || _inFlight != null || worker == null || config == null) {
+    if (!admitting ||
+        _stopSent ||
+        _inFlight != null ||
+        worker == null ||
+        config == null) {
       return;
     }
-    if (_queue.isEmpty) {
+    final closingBatch = _queue.isEmpty;
+    if (closingBatch &&
+        (_state != EngineBridgeState.closing || _shutdownSent)) {
       _drained?.complete();
       _drained = null;
       return;
     }
     final token = _seq + 1;
-    var events = _queue.peek(EngineLimits.maxEventsPerBatch);
+    var events = closingBatch
+        ? const <EngineEvent>[ShutdownEvent()]
+        : _queue.peek(EngineLimits.maxEventsPerBatch);
     Uint8List bytes;
     while (true) {
       try {
@@ -270,7 +267,11 @@ final class IsolateEngineBridge implements EngineBridge {
         events = events.sublist(0, events.length ~/ 2);
       }
     }
-    _queue.removeFirst(events.length);
+    if (closingBatch) {
+      _shutdownSent = true;
+    } else {
+      _queue.removeFirst(events.length);
+    }
     _seq = token;
     _inFlight = _InFlight(
       token,
@@ -299,7 +300,7 @@ final class IsolateEngineBridge implements EngineBridge {
     );
     _failure = failure;
     if (_state != EngineBridgeState.closing) _state = EngineBridgeState.failed;
-    _failures.add(failure);
+    if (!_failures.isClosed) _failures.add(failure);
     if (!_started.isCompleted) _started.complete(failure);
     _drained?.complete();
     _drained = null;

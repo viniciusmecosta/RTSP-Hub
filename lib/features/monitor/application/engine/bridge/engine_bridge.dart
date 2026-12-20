@@ -139,7 +139,7 @@ final class UnavailableEngineBridge implements EngineBridge {
     final failure = EngineBridgeFailure(_latch.reason ?? _reason);
     _failure = failure;
     _state = EngineBridgeState.failed;
-    _failures.add(failure);
+    if (!_failures.isClosed) _failures.add(failure);
     return failure;
   }
 
@@ -220,7 +220,9 @@ final class FakeEngineBridge implements EngineBridge {
 
   EngineId nextSeq() => EngineId.of(++_seq);
 
-  void emit(EngineStepOutput output) => _outputs.add(output);
+  void emit(EngineStepOutput output) {
+    if (!_outputs.isClosed) _outputs.add(output);
+  }
 
   EngineBridgeFailure fail(
     EngineFallbackReason reason, {
@@ -236,15 +238,15 @@ final class FakeEngineBridge implements EngineBridge {
     );
     _failure = failure;
     _state = EngineBridgeState.failed;
-    _failures.add(failure);
+    if (!_failures.isClosed) _failures.add(failure);
     return failure;
   }
 
   @override
   Future<void> shutdown() async {
     if (_state == EngineBridgeState.ready) {
-      _queue.add(const ShutdownEvent());
-      flush();
+      while (flush().isNotEmpty) {}
+      sentBatches.add(const [ShutdownEvent()]);
     }
     _queue.freeze();
     _state = EngineBridgeState.closed;
