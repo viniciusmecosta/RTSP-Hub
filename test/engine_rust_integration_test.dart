@@ -773,6 +773,29 @@ void main() {
       });
     });
 
+    for (final mode in [EngineMode.legacy, EngineMode.rust]) {
+      test('${mode.name} failed dispose keeps the camera stuck', () {
+        fakeAsync((t) {
+          final fleet = {'a': _CameraBehavior('a')};
+          final log = _FleetLog();
+          final c = create(t, fleet, log, mode: mode);
+          c.syncLayout(_intent(fleet));
+          t.elapse(const Duration(seconds: 1));
+          expect(c.sessionFor('a')!.firstFrameRendered.value, true);
+          fleet['a']!.failDispose = true;
+          c.setLifecycleActive(false);
+          t.elapse(const Duration(seconds: 1));
+          fleet['a']!.failDispose = false;
+          c.setLifecycleActive(true);
+          t.elapse(const Duration(seconds: 20));
+          expect(log.openCounts['a'], 1);
+          expect(log.openedUris['a']!.length, 1);
+          c.dispose();
+          t.elapse(const Duration(seconds: 30));
+        });
+      });
+    }
+
     test('Rust shutdown waits for the real disposal', () async {
       final fleet = {'l': _CameraBehavior('l')};
       final gate = Completer<void>();

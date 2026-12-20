@@ -451,6 +451,7 @@ class LegacyPlaybackAdapter implements PlaybackAdapter {
       await player.dispose();
     } on Object {
       debugPrint('Falha ao liberar o player RTSP.');
+      await Completer<void>().future;
     }
   }
 }
