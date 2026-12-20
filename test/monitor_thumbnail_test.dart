@@ -349,4 +349,35 @@ void main() {
       expect(saved, 0);
     },
   );
+
+  testWidgets(
+    'after replacing a session with a stuck screenshot the queue must make progress',
+    (tester) async {
+      final monitor = await _openMonitor(tester);
+      final stale = monitor.current('cam-0')..render();
+      monitor.current('cam-1').render();
+      await tester.pump(const Duration(milliseconds: 600));
+      expect(monitor.shots.single.$1, same(stale));
+      await tester.tap(find.byKey(const ValueKey('monitor-camera-slot-0')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      await tester.tap(find.byKey(const ValueKey('monitor-stream-hd')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      final fresh = monitor.current('cam-0');
+      expect(fresh, isNot(same(stale)));
+      fresh.render();
+      await tester.pump(const Duration(minutes: 2));
+      final blocked = monitor.shots.length;
+      monitor.shots.first.$2.complete(null);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 600));
+      expect(monitor.shots.length, greaterThan(1));
+      for (final shot in monitor.shots.skip(1)) {
+        if (!shot.$2.isCompleted) shot.$2.complete(null);
+      }
+      await _close(tester);
+      expect(blocked, greaterThan(1));
+    },
+  );
 }

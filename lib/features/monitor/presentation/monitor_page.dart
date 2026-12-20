@@ -594,7 +594,10 @@ class _MonitorPageState extends State<MonitorPage> with WidgetsBindingObserver {
       try {
         bytes = await shot.timeout(const Duration(seconds: 3));
       } on TimeoutException {
-        await shot.then<void>((_) {}, onError: (_) {});
+        await Future.any([
+          shot.then<void>((_) {}, onError: (_) {}),
+          session.playerReleased,
+        ]);
         return;
       }
       if (stale() || bytes == null) return;
