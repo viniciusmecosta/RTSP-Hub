@@ -753,6 +753,42 @@ void main() {
       );
     }
 
+    test('legacy cancelling wait for first frame must not release slot during stop', () {
+      fakeAsync((async) {
+        final gate = Completer<void>();
+        final behaviors = {
+          for (var i = 1; i <= 4; i++)
+            'cam-$i': _CameraBehavior('cam-$i', hasSub: false)
+              ..autoFrame = false
+              ..closeGate = gate,
+        };
+        final log = _FleetLog();
+        final controller = MonitorController(
+          flags: const EngineFlags(engine: EngineMode.legacy, openCap: true),
+          clock: () => async.elapsed.inMilliseconds,
+          fallbackLatch: EngineFallbackLatch(),
+          playerFactory: _UriAwarePlayerFactory(behaviors, log),
+          legacyConnectionSpacing: Duration.zero,
+        );
+        controller.syncLayout(_intent(behaviors, resourceMode: 'light'));
+        async.elapse(const Duration(seconds: 1));
+        expect(controller.connectionCoordinator.queuedOpens, 2);
+        for (final p in log.deferredPlayers.where((p) => p._opened).toList()) {
+          p.stream.errors.add('Connection refused');
+        }
+        async.elapse(const Duration(milliseconds: 100));
+        final pending = log.deferredPlayers
+            .where(
+              (p) => p._opened && !p.isDisposed && !p.firstFrame.isCompleted,
+            )
+            .length;
+        gate.complete();
+        controller.dispose();
+        async.elapse(const Duration(seconds: 20));
+        expect(pending, 2);
+      });
+    });
+
     for (final mode in [EngineMode.rust, EngineMode.legacy]) {
       test('${mode.name} hung stop and dispose before close deadline', () {
         fakeAsync((async) {

@@ -303,8 +303,8 @@ class LegacyMonitorEngine extends MonitorEngine {
             onSignal: () => _metrics.frameSignal(generation),
           )
           .timeout(firstFrameTimeout);
-      _releaseOpenSlot(playback);
       if (generation == _generation && !_disposed) {
+        _releaseOpenSlot(playback);
         final budget = playback.setDecodeBudget(_background);
         _firstFrameLatencyMs = started.elapsedMilliseconds;
         _failures = 0;
