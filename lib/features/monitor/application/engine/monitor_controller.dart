@@ -2268,6 +2268,7 @@ final class _RustAttempt {
     required EngineSkipFrame skipFrame,
     required bool applied,
   }) {
+    if (!applied && seq != _latestBudgetSeq) return;
     invalidateDropTracking();
     if (applied) {
       if (skipFrame == _targetSkipFrame && seq >= _targetFirstSeq) {
@@ -2282,9 +2283,6 @@ final class _RustAttempt {
     }
     if (seq != _latestBudgetSeq) return;
     _budgetInFlight = false;
-    if (applied) {
-      _confirmedSkipFrame = skipFrame;
-    }
   }
 
   ({int droppedFrames, int totalFrames})? recordDropMetrics({

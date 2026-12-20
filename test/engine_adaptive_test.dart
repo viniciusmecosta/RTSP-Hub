@@ -70,6 +70,7 @@ final class _CameraSpec {
   int screenshotCalls = 0;
   Completer<void>? probeMetricsGate;
   Completer<bool>? applyBudgetGate;
+  bool keepApplyBudgetGate = false;
   final List<({int atMs, String path})> opens = [];
   final List<String> skipFrames = [];
   final List<RtspRenderSize?> textureSizes = [];
@@ -184,7 +185,9 @@ final class _FakePlaybackAdapter implements PlaybackAdapter {
     spec.skipFrames.add(skipFrame);
     final gate = spec.applyBudgetGate;
     if (gate != null) {
-      spec.applyBudgetGate = null;
+      if (!spec.keepApplyBudgetGate) {
+        spec.applyBudgetGate = null;
+      }
       return gate.future;
     }
     return true;
@@ -1200,6 +1203,92 @@ void main() {
     await tester.pumpWidget(const SizedBox());
     await tester.pump();
   });
+
+  for (final delay in [-1, -2]) {
+    test(
+      'default budget reconciles after prolonged outage delay=$delay and detects pressure',
+      () {
+        fakeAsync((async) {
+          final specs = {
+            'c1': _CameraSpec('c1')..supportsDiagnostics = false,
+            'c2': _CameraSpec('c2'),
+          };
+          final controller = _controller(async, specs);
+          controller.syncLayout(_layoutIntent(specs));
+          async.elapse(const Duration(seconds: 6));
+          final spec = specs['c2']!;
+          controller.updateFocus('c1');
+          async.elapse(const Duration(seconds: 1));
+          expect(spec.skipFrames.last, 'nonref');
+          final gate = Completer<bool>();
+          spec.keepApplyBudgetGate = true;
+          spec.applyBudgetGate = gate;
+          controller.updateFocus(null);
+          async.flushMicrotasks();
+          expect(spec.skipFrames.last, 'default');
+          if (delay == -2) gate.complete(false);
+          async.flushMicrotasks();
+          async.elapse(const Duration(seconds: 8));
+          spec.applyBudgetGate = null;
+          spec.keepApplyBudgetGate = false;
+          for (var i = 0; i < 24; i++) {
+            spec.decodeDrops += 25;
+            async.elapse(const Duration(seconds: 5));
+          }
+          expect(controller.adaptiveStep, isNot(EngineAdaptiveStep.none));
+          controller.dispose();
+          async.flushMicrotasks();
+        });
+      },
+    );
+  }
+
+  for (final delay in [0, -1, -2]) {
+    test(
+      'default budget reconciles after prolonged outage delay=$delay without getting stuck in step one',
+      () {
+        fakeAsync((async) {
+          final specs = {
+            'c1': _CameraSpec('c1')..supportsDiagnostics = false,
+            'c2': _CameraSpec('c2'),
+          };
+          final controller = _controller(async, specs);
+          controller.syncLayout(_layoutIntent(specs));
+          async.elapse(const Duration(seconds: 6));
+          final spec = specs['c2']!;
+          _feedWindows(
+            async,
+            controller,
+            4,
+            droppedFrames: 20,
+            totalFrames: 100,
+          );
+          expect(controller.adaptiveStep, EngineAdaptiveStep.deferAndSpace);
+          controller.updateFocus('c1');
+          async.elapse(const Duration(seconds: 1));
+          expect(spec.skipFrames.last, 'nonref');
+          final gate = Completer<bool>();
+          spec.keepApplyBudgetGate = true;
+          spec.applyBudgetGate = gate;
+          controller.updateFocus(null);
+          async.flushMicrotasks();
+          expect(spec.skipFrames.last, 'default');
+          if (delay == 0) gate.complete(true);
+          if (delay == -2) gate.complete(false);
+          async.flushMicrotasks();
+          async.elapse(const Duration(seconds: 8));
+          spec.applyBudgetGate = null;
+          spec.keepApplyBudgetGate = false;
+          for (var i = 0; i < 24; i++) {
+            async.elapse(const Duration(seconds: 5));
+          }
+          expect(controller.adaptiveStep, EngineAdaptiveStep.none);
+          controller.dispose();
+          async.flushMicrotasks();
+        });
+      },
+    );
+  }
 }
 
 final class _ScreenshotPlayerStream extends Fake implements PlayerStream {
