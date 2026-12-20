@@ -802,6 +802,44 @@ void main() {
       });
     });
 
+    test(
+      'Rust removed camera keeps its capture until the player is released',
+      () {
+        fakeAsync((t) {
+          final gate = Completer<void>();
+          final fleet = {'a': _CameraBehavior('a'), 'b': _CameraBehavior('b')};
+          final log = _FleetLog();
+          final c = create(t, fleet, log, mode: EngineMode.rust);
+          c.syncLayout(_intent(fleet));
+          t.elapse(const Duration(seconds: 1));
+          final a = c.sessionFor('a')!;
+          expect(a.firstFrameRendered.value, true);
+          final held = Completer<Uint8List?>();
+          fleet['a']!.heldShot = held;
+          var shotDone = false;
+          a.screenshot().then((_) => shotDone = true);
+          fleet['a']!
+            ..holdOpen = true
+            ..closeGate = gate;
+          c.syncLayout(_intent(fleet, slotIds: ['b']));
+          t.elapse(const Duration(seconds: 5));
+          expect(shotDone, false);
+          expect(log.openCounts['a'], 1);
+          var ended = false;
+          c.dispose().then((_) => ended = true);
+          t.elapse(const Duration(minutes: 2));
+          expect(ended, false);
+          expect(shotDone, false);
+          expect(log.openCounts['b'], 0);
+          gate.complete();
+          t.elapse(const Duration(seconds: 1));
+          expect(log.openCounts['a'], 0);
+          expect(shotDone, true);
+          held.complete(null);
+        });
+      },
+    );
+
     for (final mode in [EngineMode.legacy, EngineMode.rust]) {
       test('${mode.name} failed dispose keeps the camera stuck', () {
         fakeAsync((t) {
@@ -890,6 +928,113 @@ void main() {
       expect(log.openCounts['l'], 0);
     });
 
+    Future<AppStore> makeStore(Map<String, _CameraBehavior> behaviors) async {
+      final cameras = [for (final b in behaviors.values) b.device()];
+      final repo = MemoryRepository()
+        ..value = AppConfiguration(
+          cameras: cameras,
+          slotCameraIds: cameras.map((c) => c.id).toList(),
+          layoutId: 'GRID_4',
+          simpleMode: false,
+          tutorialCompleted: true,
+        );
+      final creds = MemoryCredentials();
+      for (final b in behaviors.values) {
+        if (b.password case final secret?) await creds.write(b.id, secret);
+      }
+      final store = AppStore(repository: repo, credentials: creds);
+      await store.load();
+      return store;
+    }
+
+    for (final remove in [true, false]) {
+      testWidgets(
+        'Rust thumbnail capture follows its own player, remove=$remove',
+        (tester) async {
+          tester.view.devicePixelRatio = 1;
+          tester.view.physicalSize = const Size(1280, 800);
+          addTearDown(tester.view.reset);
+          final held = Completer<Uint8List?>();
+          final fleet = {
+            for (var i = 0; i < 4; i++)
+              'cam-$i': _CameraBehavior('cam-$i')
+                ..thumbnailCapturedAt = null
+                ..heldShot = held,
+          };
+          final store = await makeStore(fleet);
+          addTearDown(store.dispose);
+          final gate = Completer<void>();
+          final log = _FleetLog();
+          await tester.pumpWidget(
+            AppScope(
+              store: store,
+              child: MaterialApp(
+                home: MonitorPage(
+                  onExit: () {},
+                  onConfigure: () {},
+                  now: tester.binding.clock.now,
+                  engineFlags: const EngineFlags(
+                    engine: EngineMode.rust,
+                    adaptive: false,
+                  ),
+                  fallbackLatch: EngineFallbackLatch(),
+                  engineClock: () =>
+                      tester.binding.clock.now().millisecondsSinceEpoch,
+                  bridgeFactory: ({required clock, required latch}) =>
+                      SyncEngineBridge(clock: clock),
+                  playerFactory: _UriAwarePlayerFactory(fleet, log),
+                ),
+              ),
+            ),
+          );
+          await tester.pump();
+          for (var i = 0; i < 20; i++) {
+            await tester.pump(const Duration(milliseconds: 100));
+          }
+          final first = log.shots.single;
+          final p = log.deferredPlayers.singleWhere(
+            (p) => p.behavior.id == first,
+          );
+          if (remove) {
+            fleet[first]!
+              ..holdOpen = true
+              ..closeGate = gate;
+            await tester.runAsync(
+              () => store.setSlot(fleet.keys.toList().indexOf(first), null),
+            );
+            await tester.pump();
+          } else {
+            await tester.tap(
+              find.byKey(const ValueKey('monitor-camera-slot-0')),
+            );
+            await tester.pump();
+            await tester.pump(const Duration(milliseconds: 300));
+            await tester.tap(find.byKey(const ValueKey('monitor-stream-hd')));
+            await tester.pump();
+          }
+          for (var i = 0; i < 65; i++) {
+            await tester.pump(const Duration(milliseconds: 100));
+          }
+          expect(held.isCompleted, false);
+          if (remove) {
+            expect(p.isDisposed, false);
+            await tester.pump(const Duration(minutes: 2));
+            expect(log.shots, [first]);
+          } else {
+            expect(p.isDisposed, true);
+            expect(log.openedUris[first]!.length, 2);
+            await tester.pump(const Duration(seconds: 5));
+            expect(log.shots.length, greaterThan(1));
+          }
+          await tester.pumpWidget(const SizedBox());
+          await tester.pump();
+          gate.complete();
+          held.complete(null);
+          await tester.pump();
+          expect(tester.takeException(), isNull);
+        },
+      );
+    }
   });
 
   group('open cap', () {

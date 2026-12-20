@@ -596,6 +596,13 @@ class _MonitorPageState extends State<MonitorPage> with WidgetsBindingObserver {
       return true;
     }
 
+    final owner = session.generation;
+    final moved = Completer<void>();
+    void watch() {
+      if (!moved.isCompleted && session.generation != owner) moved.complete();
+    }
+
+    session.addListener(watch);
     try {
       final shot = session.screenshot();
       final Uint8List? bytes;
@@ -604,7 +611,7 @@ class _MonitorPageState extends State<MonitorPage> with WidgetsBindingObserver {
       } on TimeoutException {
         await Future.any([
           shot.then<void>((_) {}, onError: (_) {}),
-          session.playerReleased,
+          moved.future,
         ]);
         return;
       }
@@ -619,6 +626,8 @@ class _MonitorPageState extends State<MonitorPage> with WidgetsBindingObserver {
       }
     } on Object {
       return;
+    } finally {
+      session.removeListener(watch);
     }
   }
 

@@ -82,6 +82,7 @@ class LegacyPlaybackAdapter implements PlaybackAdapter {
   final Uri Function() resolveStream;
   final Duration? timeout;
   final WindowsVideoQueue _windowsQueue;
+  final _released = Completer<void>();
   @override
   final Player player;
   VideoController? _videoController;
@@ -428,7 +429,8 @@ class LegacyPlaybackAdapter implements PlaybackAdapter {
   }
 
   @override
-  Future<Uint8List?> screenshot() => player.screenshot();
+  Future<Uint8List?> screenshot() =>
+      Future.any([player.screenshot(), _released.future.then((_) => null)]);
 
   @override
   Future<void> close() {
@@ -453,6 +455,7 @@ class LegacyPlaybackAdapter implements PlaybackAdapter {
       debugPrint('Falha ao liberar o player RTSP.');
       await Completer<void>().future;
     }
+    _released.complete();
   }
 }
 
