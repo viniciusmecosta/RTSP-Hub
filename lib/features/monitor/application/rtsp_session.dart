@@ -9,6 +9,7 @@ import '../../camera_catalog/domain/camera_device.dart';
 import '../domain/rtsp_buffer_policy.dart';
 import '../domain/rtsp_stream_uri.dart';
 import 'diagnostics/session_metrics.dart';
+import 'engine/bridge/engine_envelope.dart';
 import 'engine/legacy_player_factory.dart';
 import 'engine/monitor_engine.dart';
 import 'engine/playback_adapter.dart' as playback;
@@ -31,6 +32,7 @@ class RtspSession extends ChangeNotifier {
     this.connectionPriority = 0,
     LegacyPlayerFactory playerFactory = const LegacyPlayerFactory(),
     ShadowMonitors? shadowMonitors,
+    ShadowLayoutSpec? shadowLayout,
   }) {
     final coordinator = connectionCoordinator;
     _engine = createMonitorEngine(
@@ -41,6 +43,13 @@ class RtspSession extends ChangeNotifier {
               owner: coordinator,
               key: camera.id,
               mainStream: useMainStream,
+              hasSubStream: camera.activeChannel?.sub != null,
+              desktop: playback.LegacyPlaybackAdapter.desktop,
+              profile: televisionDevice
+                  ? EngineAdmissionProfile.television
+                  : EngineAdmissionProfile.standard,
+              focused: connectionPriority > 0,
+              layout: shadowLayout,
               bufferMs: bufferMs,
               firstFrameTimeout: firstFrameTimeout,
               retryEnabled: retryEnabled,

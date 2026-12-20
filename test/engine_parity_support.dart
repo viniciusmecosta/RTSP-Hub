@@ -487,15 +487,27 @@ final class ParityMonitor {
     this.resourceMode = 'other',
     this.defaultStreamMode = 'auto',
     this.simpleMode = false,
+    this.desktop = true,
+    this.television = false,
+    EngineAdmissionProfile? profile,
     this.pageSize = 4,
     this.bufferMs = 400,
-  });
+  }) : profile =
+           profile ??
+           (television
+               ? EngineAdmissionProfile.television
+               : resourceMode == 'light'
+               ? EngineAdmissionProfile.light
+               : EngineAdmissionProfile.standard);
 
   final Map<String, ParityCamera> cameras;
   final ShadowMonitors? shadows;
   final String resourceMode;
   final String defaultStreamMode;
   bool simpleMode;
+  final bool desktop;
+  final bool television;
+  final EngineAdmissionProfile profile;
   final int pageSize;
   final int bufferMs;
   final coordinator = RtspConnectionCoordinator(spacing: Duration.zero);
@@ -514,6 +526,20 @@ final class ParityMonitor {
 
   ParityPlayer? player(String key) => players[key]?.lastOrNull;
 
+  ShadowLayoutSpec get _layoutSpec => ShadowLayoutSpec(
+    profile: profile,
+    resourceMode: ShadowLayoutSpec.parseResourceMode(resourceMode),
+    defaultStreamMode: ShadowLayoutSpec.parseDefaultStreamMode(
+      defaultStreamMode,
+    ),
+    simpleMode: simpleMode,
+    desktop: desktop,
+    manualStream: manualMain == null
+        ? null
+        : (manualMain! ? EngineStreamKind.main : EngineStreamKind.sub),
+    focusedKey: focus,
+  );
+
   bool _mainFor(String key) => StreamSelectionPolicy.useMainStream(
     resourceMode: resourceMode,
     defaultStreamMode: simpleMode ? 'sub' : defaultStreamMode,
@@ -522,7 +548,7 @@ final class ParityMonitor {
     hasSubStream: cameras[key]!.hasSub,
     upgradeFocusedStream: StreamSelectionPolicy.upgradesFocusedStream(
       resourceMode: resourceMode,
-      desktop: true,
+      desktop: desktop,
     ),
   );
 
@@ -537,6 +563,8 @@ final class ParityMonitor {
 
   void sync() {
     if (!active) return;
+    final layout = _layoutSpec;
+    shadows?.configureLayout(coordinator, layout);
     _background();
     for (final key in sessions.keys.toList()) {
       if (!page.contains(key)) _release(key);
@@ -561,6 +589,7 @@ final class ParityMonitor {
           players.putIfAbsent(key, () => []),
         ),
         shadowMonitors: shadows,
+        shadowLayout: layout,
       );
       sessions[key] = session;
       final box = boxes[key];
@@ -583,6 +612,7 @@ final class ParityMonitor {
 
   void setFocus(String? key) {
     focus = key;
+    shadows?.configureLayout(coordinator, _layoutSpec);
     _background();
     if (simpleMode) sync();
   }
@@ -650,6 +680,8 @@ ShadowMonitors parityShadows({
   required ShadowDiagnostics diagnostics,
   int jitterSeed = 0,
   List<SyncEngineBridge>? bridges,
+  ShadowTraceObserver? onTrace,
+  bool observeLifecycle = false,
 }) => ShadowMonitors(
   bridgeFactory: (clock) {
     final bridge = SyncEngineBridge(clock: clock);
@@ -660,4 +692,6 @@ ShadowMonitors parityShadows({
   diagnostics: diagnostics,
   jitterSeed: jitterSeed,
   sizedTextures: EngineFlags.current.sizesTextures,
+  onTrace: onTrace,
+  observeLifecycle: observeLifecycle,
 );

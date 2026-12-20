@@ -2,15 +2,21 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
-import 'dart:ui' show Size;
+import 'dart:ui' show Rect, Size;
 
 import 'package:fake_async/fake_async.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:media_kit/media_kit.dart';
+import 'package:media_kit_video/media_kit_video.dart';
+import 'package:rtsp_hub/features/camera_catalog/domain/camera_device.dart';
 import 'package:rtsp_hub/features/monitor/application/engine/bridge/engine_abi.dart';
+import 'package:rtsp_hub/features/monitor/application/engine/bridge/engine_bridge.dart';
+import 'package:rtsp_hub/features/monitor/application/engine/bridge/engine_envelope.dart';
+import 'package:rtsp_hub/features/monitor/application/engine/bridge/engine_event_queue.dart';
 import 'package:rtsp_hub/features/monitor/application/engine/bridge/engine_library_locator.dart';
 import 'package:rtsp_hub/features/monitor/application/engine/bridge/engine_native_ffi.dart';
-import 'package:media_kit_video/media_kit_video.dart';
+import 'package:rtsp_hub/features/monitor/application/engine/legacy_player_factory.dart';
 import 'package:rtsp_hub/features/monitor/application/engine/monitor_engine.dart';
 import 'package:rtsp_hub/features/monitor/application/engine/playback_adapter.dart';
 import 'package:rtsp_hub/features/monitor/application/engine/shadow_diagnostics.dart';
@@ -18,6 +24,7 @@ import 'package:rtsp_hub/features/monitor/application/engine/shadow_engine.dart'
 import 'package:rtsp_hub/features/monitor/application/engine/shadow_monitor.dart';
 import 'package:rtsp_hub/features/monitor/application/engine/shadow_trace.dart';
 import 'package:rtsp_hub/features/monitor/application/rtsp_connection_coordinator.dart';
+import 'package:rtsp_hub/features/monitor/application/rtsp_session.dart';
 
 import 'engine_parity_support.dart';
 
@@ -66,18 +73,24 @@ ParityRun runParity({
   int pageSize = 4,
   bool simpleMode = false,
   String resourceMode = 'other',
+  String defaultStreamMode = 'auto',
+  bool desktop = true,
+  EngineAdmissionProfile? profile,
   int bufferMs = 400,
 }) {
   late ParityRun run;
   fakeAsync((async) {
     final diagnostics = ShadowDiagnostics(capacity: 1 << 20);
     final bridges = <SyncEngineBridge>[];
+    final recorded = <int, Map<int, ShadowAttemptTrace>>{};
     final shadows = shadow
         ? parityShadows(
             clock: () => async.elapsed.inMilliseconds,
             diagnostics: diagnostics,
             jitterSeed: jitterSeed,
             bridges: bridges,
+            onTrace: (session, attempt, trace) =>
+                (recorded[session] ??= {})[attempt] = trace,
           )
         : null;
     final monitor = ParityMonitor(
@@ -86,6 +99,9 @@ ParityRun runParity({
       pageSize: pageSize,
       simpleMode: simpleMode,
       resourceMode: resourceMode,
+      defaultStreamMode: defaultStreamMode,
+      desktop: desktop,
+      profile: profile,
       bufferMs: bufferMs,
     );
     final ticker = Timer.periodic(
@@ -99,11 +115,18 @@ ParityRun runParity({
     ticker.cancel();
     hub?.flush();
     async.elapse(const Duration(seconds: 10));
+    final traces = <int, List<ShadowAttemptTrace>>{
+      for (final entry in recorded.entries)
+        entry.key: [
+          for (final id in (entry.value.keys.toList()..sort()))
+            entry.value[id]!,
+        ],
+    };
     run = ParityRun(
       monitor: monitor,
       diagnostics: diagnostics,
       bridges: bridges,
-      traces: hub?.traces ?? const {},
+      traces: traces,
     );
   });
   if (shadow) {
@@ -121,6 +144,11 @@ ParityRun runParity({
 }
 
 void expectNoUnexpected(ParityRun run, [String label = '']) {
+  expect(
+    run.diagnostics.ignoredFacts,
+    0,
+    reason: '$label ignored_facts=${run.diagnostics.ignoredFacts}',
+  );
   expect(
     run.unexpected,
     isEmpty,
@@ -913,6 +941,11 @@ void main() {
       expectSingleConnection(run);
       expect(run.monitor.log.screenshots, 0);
       expect(
+        run.diagnostics.ignoredFacts,
+        0,
+        reason: 'seed $seed cycle $cycle',
+      );
+      expect(
         run.count(ShadowSide.legacy, ShadowAction.open),
         run.monitor.players.values.fold<int>(
           0,
@@ -1062,6 +1095,915 @@ void main() {
     }
     writeEvidence('custos.json', report);
   });
+
+  group('counterproof regressions stay prevented permanently', () {
+    test('bounds attempts, targets, logicals and drops sources while another camera stays active', () {
+      fakeAsync((async) {
+        final diagnostics = ShadowDiagnostics(capacity: 1024);
+        final shadows = parityShadows(
+          clock: () => async.elapsed.inMilliseconds,
+          diagnostics: diagnostics,
+        );
+        final cams = {
+          'cam-1': ParityCamera('cam-1'),
+          'cam-2': ParityCamera('cam-2')
+            ..open = OpenMode.error
+            ..errorMessage = 'connection refused sintético',
+          for (var index = 3; index <= 12; index++)
+            'cam-$index': ParityCamera('cam-$index'),
+        };
+        final monitor = ParityMonitor(
+          cameras: cams,
+          shadows: shadows,
+          pageSize: 4,
+        );
+        monitor.page = ['cam-1', 'cam-3', 'cam-4', 'cam-5'];
+        monitor.sync();
+        async.elapse(const Duration(seconds: 3));
+        monitor.page = ['cam-1', 'cam-6', 'cam-7', 'cam-8'];
+        monitor.sync();
+        async.elapse(const Duration(seconds: 3));
+        monitor.page = ['cam-1', 'cam-9', 'cam-10', 'cam-11'];
+        monitor.sync();
+        async.elapse(const Duration(seconds: 3));
+        monitor.page = ['cam-1', 'cam-2'];
+        monitor.sync();
+        for (var i = 0; i < 10; i++) {
+          async.elapse(const Duration(seconds: 15));
+        }
+        final hub = monitor.shadow!;
+        expect(hub.running, isTrue);
+        expect(monitor.players['cam-2']!.length, greaterThanOrEqualTo(6));
+        expect(
+          hub.traces.values.every(
+            (list) => list.length <= ShadowMonitor.maxRetainedAttempts,
+          ),
+          isTrue,
+        );
+        expect(
+          hub.retainedAttempts,
+          lessThanOrEqualTo(ShadowMonitor.maxRetainedAttempts * 2),
+        );
+        expect(
+          hub.retainedTargets,
+          lessThanOrEqualTo(ShadowMonitor.maxRetainedAttempts * 2),
+        );
+        expect(hub.retainedLogicals, 2);
+        expect(hub.retainedSources, lessThanOrEqualTo(1));
+        expect(hub.retainedPendingFacts, 0);
+        expect(diagnostics.unexpected, 0);
+        expect(diagnostics.ignoredFacts, 0);
+        monitor.disposeAll();
+        async.elapse(const Duration(seconds: 20));
+        expect(hub.retainedAttempts, 0);
+        expect(hub.retainedTargets, 0);
+        expect(hub.retainedLogicals, 0);
+        expect(hub.retainedSources, 0);
+        expect(hub.retainedPendingFacts, 0);
+        expect(diagnostics.unexpected, 0);
+      });
+    });
+
+    test('bridge fallback tears down completely and records zero unexpected divergences', () {
+      fakeAsync((async) {
+        final diagnostics = ShadowDiagnostics(capacity: 1024);
+        final shadows = ShadowMonitors(
+          bridgeFactory: (_) =>
+              UnavailableEngineBridge(EngineFallbackReason.libraryMissing),
+          clock: () => async.elapsed.inMilliseconds,
+          diagnostics: diagnostics,
+        );
+        final cams = {'cam-1': ParityCamera('cam-1')};
+        final monitor = ParityMonitor(cameras: cams, shadows: shadows);
+        monitor.showPage(0);
+        async.elapse(const Duration(seconds: 3));
+        final hub = monitor.shadow!;
+        expect(hub.running, isFalse);
+        expect(diagnostics.fallback, EngineFallbackReason.libraryMissing);
+        expect(hub.traces, isEmpty);
+        expect(hub.retainedAttempts, 0);
+        expect(hub.retainedTargets, 0);
+        expect(hub.retainedLogicals, 0);
+        expect(hub.retainedSources, 0);
+        expect(hub.retainedPendingFacts, 0);
+        monitor.disposeAll();
+        async.elapse(const Duration(seconds: 1));
+        expect(diagnostics.unexpected, 0);
+        expect(hub.traces, isEmpty);
+        unawaited(hub.shutdown());
+        async.elapse(const Duration(seconds: 10));
+        expect(diagnostics.unexpected, 0);
+      });
+    });
+
+    testWidgets('bridge fallback removes lifecycle observer idempotently', (
+      tester,
+    ) async {
+      final diagnostics = ShadowDiagnostics(capacity: 1024);
+      final shadows = ShadowMonitors(
+        bridgeFactory: (_) =>
+            UnavailableEngineBridge(EngineFallbackReason.libraryMissing),
+        clock: () => 0,
+        diagnostics: diagnostics,
+        observeLifecycle: true,
+      );
+      final owner = Object();
+      final link = shadows.link(
+        ShadowSessionSpec(
+          owner: owner,
+          key: 'cam-1',
+          mainStream: false,
+          bufferMs: 400,
+        ),
+      );
+      final hub = shadows.monitorOf(owner)!;
+      await tester.pump();
+      expect(hub.running, isFalse);
+      expect(hub.observingLifecycle, isFalse);
+      expect(diagnostics.fallback, EngineFallbackReason.libraryMissing);
+      link.desire(true);
+      link.release();
+      await hub.shutdown();
+      expect(diagnostics.unexpected, 0);
+    });
+
+    test('reused generation across reopens is reported as unexpected', () {
+      fakeAsync((async) {
+        final diagnostics = ShadowDiagnostics(capacity: 1024);
+        var openCount = 0;
+        final realGenByOp = <EngineId, EngineId>{};
+        EngineTarget restore(EngineTarget t) => EngineTarget(
+          session: t.session,
+          generation: realGenByOp[t.op] ?? t.generation,
+          op: t.op,
+        );
+        final shadows = ShadowMonitors(
+          bridgeFactory: (clock) {
+            final raw = SyncEngineBridge(clock: clock);
+            return _InterceptingBridge(
+              raw,
+              (output) {
+                final rewritten = <EngineEffect>[];
+                for (final fx in output.effects) {
+                  if (fx is OpenEffect) {
+                    openCount++;
+                    realGenByOp[fx.target.op] = fx.target.generation;
+                    rewritten.add(
+                      OpenEffect(
+                        EngineTarget(
+                          session: fx.target.session,
+                          generation: EngineId.of(1),
+                          op: fx.target.op,
+                        ),
+                        source: fx.source,
+                        revision: fx.revision,
+                        stream: fx.stream,
+                        options: fx.options,
+                        deadlineMs: fx.deadlineMs,
+                      ),
+                    );
+                  } else if (fx is CloseEffect) {
+                    realGenByOp[fx.target.op] = fx.target.generation;
+                    rewritten.add(
+                      CloseEffect(
+                        EngineTarget(
+                          session: fx.target.session,
+                          generation: EngineId.of(1),
+                          op: fx.target.op,
+                        ),
+                      ),
+                    );
+                  } else if (fx is SetDecodeBudgetEffect) {
+                    realGenByOp[fx.target.op] = fx.target.generation;
+                    rewritten.add(
+                      SetDecodeBudgetEffect(
+                        EngineTarget(
+                          session: fx.target.session,
+                          generation: EngineId.of(1),
+                          op: fx.target.op,
+                        ),
+                        fx.skipFrame,
+                      ),
+                    );
+                  } else if (fx is SetTextureSizeEffect) {
+                    realGenByOp[fx.target.op] = fx.target.generation;
+                    rewritten.add(
+                      SetTextureSizeEffect(
+                        EngineTarget(
+                          session: fx.target.session,
+                          generation: EngineId.of(1),
+                          op: fx.target.op,
+                        ),
+                        fx.size,
+                      ),
+                    );
+                  } else if (fx is ProbeHealthEffect) {
+                    realGenByOp[fx.target.op] = fx.target.generation;
+                    rewritten.add(
+                      ProbeHealthEffect(
+                        EngineTarget(
+                          session: fx.target.session,
+                          generation: EngineId.of(1),
+                          op: fx.target.op,
+                        ),
+                      ),
+                    );
+                  } else if (fx is PublishStateEffect) {
+                    rewritten.add(
+                      PublishStateEffect(
+                        sessions: [
+                          for (final s in fx.sessions)
+                            EngineSessionView(
+                              session: s.session,
+                              source: s.source,
+                              generation: EngineId.of(1),
+                              status: s.status,
+                              ready: s.ready,
+                              frameSignal: s.frameSignal,
+                              stream: s.stream,
+                              failure: s.failure,
+                              failures: s.failures,
+                              reconnects: s.reconnects,
+                              retryAtMs: s.retryAtMs,
+                            ),
+                        ],
+                        pendingOpens: fx.pendingOpens,
+                        recovery: fx.recovery,
+                      ),
+                    );
+                  } else {
+                    rewritten.add(fx);
+                  }
+                }
+                return EngineStepOutput(
+                  seq: output.seq,
+                  effects: rewritten,
+                  nextDueMs: output.nextDueMs,
+                );
+              },
+              transformInput: (ev) => switch (ev) {
+                OpenedEvent(:final target) => OpenedEvent(restore(target)),
+                FirstFrameEvent(
+                  :final target,
+                  :final width,
+                  :final height,
+                  :final rectWidth,
+                  :final rectHeight,
+                ) =>
+                  FirstFrameEvent(
+                    restore(target),
+                    width: width,
+                    height: height,
+                    rectWidth: rectWidth,
+                    rectHeight: rectHeight,
+                  ),
+                SampleEvent(
+                  :final target,
+                  :final positionMs,
+                  :final playing,
+                  :final buffering,
+                  :final videoPtsMs,
+                  :final inputBytesPerSecond,
+                  :final endOfStream,
+                  :final bufferedMs,
+                ) =>
+                  SampleEvent(
+                    restore(target),
+                    positionMs: positionMs,
+                    playing: playing,
+                    buffering: buffering,
+                    videoPtsMs: videoPtsMs,
+                    inputBytesPerSecond: inputBytesPerSecond,
+                    endOfStream: endOfStream,
+                    bufferedMs: bufferedMs,
+                  ),
+                FailureEvent(:final target, :final kind) => FailureEvent(
+                  restore(target),
+                  kind,
+                ),
+                EffectResultEvent(:final target, :final outcome) =>
+                  EffectResultEvent(restore(target), outcome),
+                ClosedEvent(:final target) => ClosedEvent(restore(target)),
+                _ => ev,
+              },
+            );
+          },
+          clock: () => async.elapsed.inMilliseconds,
+          diagnostics: diagnostics,
+        );
+        final cams = {'cam-1': ParityCamera('cam-1')};
+        final monitor = ParityMonitor(cameras: cams, shadows: shadows);
+        monitor.showPage(0);
+        async.elapse(const Duration(seconds: 2));
+        monitor.setManual(true);
+        async.elapse(const Duration(seconds: 2));
+        monitor.disposeAll();
+        async.elapse(const Duration(seconds: 10));
+        expect(openCount, 2);
+        expect(diagnostics.unexpected, greaterThan(0));
+      });
+    });
+
+    test('duplicate CloseEffect is reported as unexpected', () {
+      fakeAsync((async) {
+        final diagnostics = ShadowDiagnostics(capacity: 1024);
+        var duplicatedClose = false;
+        final shadows = ShadowMonitors(
+          bridgeFactory: (clock) {
+            final raw = SyncEngineBridge(clock: clock);
+            return _InterceptingBridge(raw, (output) {
+              final rewritten = <EngineEffect>[];
+              for (final fx in output.effects) {
+                rewritten.add(fx);
+                if (fx is CloseEffect && !duplicatedClose) {
+                  duplicatedClose = true;
+                  rewritten.add(fx);
+                }
+              }
+              return EngineStepOutput(
+                seq: output.seq,
+                effects: rewritten,
+                nextDueMs: output.nextDueMs,
+              );
+            });
+          },
+          clock: () => async.elapsed.inMilliseconds,
+          diagnostics: diagnostics,
+        );
+        final cams = {'cam-1': ParityCamera('cam-1')};
+        final monitor = ParityMonitor(cameras: cams, shadows: shadows);
+        monitor.showPage(0);
+        async.elapse(const Duration(seconds: 2));
+        monitor.disposeAll();
+        async.elapse(const Duration(seconds: 10));
+        expect(duplicatedClose, isTrue);
+        expect(diagnostics.unexpected, greaterThan(0));
+        expect(
+          diagnostics.recent.any(
+            (d) =>
+                d.kind == ShadowDivergenceKind.unexpected &&
+                d.action == ShadowAction.close &&
+                d.rustCount == 2,
+          ),
+          isTrue,
+        );
+      });
+    });
+
+    test('unknown-generation effect is reported as unexpected', () {
+      fakeAsync((async) {
+        final diagnostics = ShadowDiagnostics(capacity: 1024);
+        var injectedWrongGen = false;
+        final shadows = ShadowMonitors(
+          bridgeFactory: (clock) {
+            final raw = SyncEngineBridge(clock: clock);
+            return _InterceptingBridge(raw, (output) {
+              final rewritten = <EngineEffect>[];
+              for (final fx in output.effects) {
+                rewritten.add(fx);
+                if (fx is OpenEffect && !injectedWrongGen) {
+                  injectedWrongGen = true;
+                  rewritten.add(
+                    SetTextureSizeEffect(
+                      EngineTarget(
+                        session: fx.target.session,
+                        generation: EngineId.of(999),
+                        op: EngineId.of(999),
+                      ),
+                      const EngineTextureSize(640, 360),
+                    ),
+                  );
+                }
+              }
+              return EngineStepOutput(
+                seq: output.seq,
+                effects: rewritten,
+                nextDueMs: output.nextDueMs,
+              );
+            });
+          },
+          clock: () => async.elapsed.inMilliseconds,
+          diagnostics: diagnostics,
+        );
+        final cams = {'cam-1': ParityCamera('cam-1')};
+        final monitor = ParityMonitor(cameras: cams, shadows: shadows);
+        monitor.showPage(0);
+        async.elapse(const Duration(seconds: 2));
+        monitor.disposeAll();
+        async.elapse(const Duration(seconds: 10));
+        expect(injectedWrongGen, isTrue);
+        expect(diagnostics.ignoredFacts, greaterThanOrEqualTo(1));
+        expect(diagnostics.unexpected, greaterThan(0));
+      });
+    });
+
+    test('dropped retry over 60 seconds is reported as unexpected', () {
+      final previous = ShadowAttemptTrace()
+        ..legacy.addAll(const [
+          ShadowDecision(
+            session: 1,
+            attempt: 0,
+            action: ShadowAction.open,
+            cause: ShadowCause.sub,
+            atMs: 0,
+          ),
+          ShadowDecision(
+            session: 1,
+            attempt: 0,
+            action: ShadowAction.close,
+            cause: ShadowCause.refused,
+            atMs: 1000,
+          ),
+          ShadowDecision(
+            session: 1,
+            attempt: 0,
+            action: ShadowAction.retry,
+            cause: ShadowCause.refused,
+            deadlineMs: 2000,
+            atMs: 1000,
+          ),
+        ])
+        ..rust.addAll(const [
+          ShadowDecision(
+            session: 1,
+            attempt: 0,
+            action: ShadowAction.open,
+            cause: ShadowCause.sub,
+            atMs: 0,
+          ),
+          ShadowDecision(
+            session: 1,
+            attempt: 0,
+            action: ShadowAction.close,
+            cause: ShadowCause.refused,
+            atMs: 1000,
+          ),
+          ShadowDecision(
+            session: 1,
+            attempt: 0,
+            action: ShadowAction.retry,
+            cause: ShadowCause.refused,
+            deadlineMs: 2000,
+            atMs: 1000,
+          ),
+        ]);
+      final missingRust60s = ShadowAttemptTrace()
+        ..legacy.addAll(const [
+          ShadowDecision(
+            session: 1,
+            attempt: 1,
+            action: ShadowAction.open,
+            cause: ShadowCause.sub,
+            atMs: 3100,
+          ),
+          ShadowDecision(
+            session: 1,
+            attempt: 1,
+            action: ShadowAction.ready,
+            atMs: 3200,
+          ),
+          ShadowDecision(
+            session: 1,
+            attempt: 1,
+            action: ShadowAction.close,
+            cause: ShadowCause.intent,
+            atMs: 63200,
+          ),
+        ]);
+      final divs = ShadowTrace.compareAttempt(
+        session: 1,
+        attempt: 1,
+        trace: missingRust60s,
+        history: [previous],
+      );
+      expect(divs, isNotEmpty);
+      expect(divs.where((d) => !d.kind.classified), isNotEmpty);
+      expect(divs.map((d) => d.kind).toSet(), {
+        ShadowDivergenceKind.unexpected,
+      });
+    });
+
+    test('duplicate OpenEffect on retry is reported as unexpected', () {
+      fakeAsync((async) {
+        final diagnostics = ShadowDiagnostics(capacity: 1024);
+        var opensSeen = 0;
+        var duplicated = false;
+        final shadows = ShadowMonitors(
+          bridgeFactory: (clock) {
+            final raw = SyncEngineBridge(clock: clock);
+            return _InterceptingBridge(raw, (output) {
+              final rewritten = <EngineEffect>[];
+              for (final fx in output.effects) {
+                if (fx is OpenEffect) {
+                  opensSeen++;
+                  if (opensSeen == 2 && !duplicated) {
+                    duplicated = true;
+                    rewritten.add(
+                      OpenEffect(
+                        EngineTarget(
+                          session: fx.target.session,
+                          generation: EngineId.of(99),
+                          op: EngineId.of(99),
+                        ),
+                        source: fx.source,
+                        revision: fx.revision,
+                        stream: fx.stream,
+                        options: fx.options,
+                        deadlineMs: fx.deadlineMs,
+                      ),
+                    );
+                  }
+                }
+                rewritten.add(fx);
+              }
+              return EngineStepOutput(
+                seq: output.seq,
+                effects: rewritten,
+                nextDueMs: output.nextDueMs,
+              );
+            });
+          },
+          clock: () => async.elapsed.inMilliseconds,
+          diagnostics: diagnostics,
+        );
+        final cams = {
+          'cam-1': ParityCamera('cam-1')
+            ..open = OpenMode.error
+            ..errorMessage = 'connection refused sintético',
+        };
+        final monitor = ParityMonitor(cameras: cams, shadows: shadows);
+        monitor.showPage(0);
+        async.elapse(const Duration(milliseconds: 500));
+        cams['cam-1']!.open = OpenMode.ok;
+        async.elapse(const Duration(seconds: 6));
+        monitor.disposeAll();
+        async.elapse(const Duration(seconds: 10));
+        expect(duplicated, isTrue);
+        expect(diagnostics.unexpected, greaterThan(0));
+      });
+    });
+
+    test('queueAging, failureCountAfterExplicitRetry and timerPhaseSkew reject injected bugs', () {
+      final openWrong = ShadowTrace.compareAttempt(
+        session: 1,
+        attempt: 0,
+        trace: ShadowAttemptTrace()
+          ..hints = const ShadowHints(agedAdmission: true)
+          ..legacy.add(
+            const ShadowDecision(
+              session: 1,
+              attempt: 0,
+              action: ShadowAction.open,
+              cause: ShadowCause.main,
+              deadlineMs: 8000,
+              value: 4000000,
+            ),
+          )
+          ..rust.add(
+            const ShadowDecision(
+              session: 1,
+              attempt: 0,
+              action: ShadowAction.open,
+              cause: ShadowCause.sub,
+              deadlineMs: 100,
+              value: 0,
+            ),
+          ),
+      );
+      expect(openWrong.single.kind, ShadowDivergenceKind.unexpected);
+
+      final prevFail = ShadowAttemptTrace()
+        ..legacy.add(
+          const ShadowDecision(
+            session: 1,
+            attempt: 0,
+            action: ShadowAction.fail,
+            cause: ShadowCause.authentication,
+          ),
+        )
+        ..rust.add(
+          const ShadowDecision(
+            session: 1,
+            attempt: 0,
+            action: ShadowAction.fail,
+            cause: ShadowCause.authentication,
+          ),
+        );
+      final retryWrong = ShadowTrace.compareAttempt(
+        session: 1,
+        attempt: 1,
+        history: [prevFail],
+        trace: ShadowAttemptTrace()
+          ..legacy.add(
+            const ShadowDecision(
+              session: 1,
+              attempt: 1,
+              action: ShadowAction.retry,
+              cause: ShadowCause.refused,
+              deadlineMs: 3400,
+            ),
+          )
+          ..rust.add(
+            const ShadowDecision(
+              session: 1,
+              attempt: 1,
+              action: ShadowAction.retry,
+              cause: ShadowCause.refused,
+              deadlineMs: 30000,
+            ),
+          ),
+      );
+      expect(retryWrong.single.kind, ShadowDivergenceKind.unexpected);
+
+      final retryWithoutExplicit = ShadowTrace.compareAttempt(
+        session: 1,
+        attempt: 1,
+        trace: ShadowAttemptTrace()
+          ..legacy.add(
+            const ShadowDecision(
+              session: 1,
+              attempt: 1,
+              action: ShadowAction.retry,
+              cause: ShadowCause.refused,
+              deadlineMs: 3400,
+            ),
+          )
+          ..rust.add(
+            const ShadowDecision(
+              session: 1,
+              attempt: 1,
+              action: ShadowAction.retry,
+              cause: ShadowCause.refused,
+              deadlineMs: 2000,
+            ),
+          ),
+      );
+      expect(retryWithoutExplicit.single.kind, ShadowDivergenceKind.unexpected);
+
+      final bogusStall = ShadowTrace.compareAttempt(
+        session: 1,
+        attempt: 0,
+        trace: ShadowAttemptTrace()
+          ..legacy.addAll(const [
+            ShadowDecision(
+              session: 1,
+              attempt: 0,
+              action: ShadowAction.open,
+              cause: ShadowCause.sub,
+              atMs: 1000,
+            ),
+            ShadowDecision(
+              session: 1,
+              attempt: 0,
+              action: ShadowAction.close,
+              cause: ShadowCause.intent,
+              atMs: 10000,
+            ),
+          ])
+          ..rust.addAll(const [
+            ShadowDecision(
+              session: 1,
+              attempt: 0,
+              action: ShadowAction.open,
+              cause: ShadowCause.sub,
+              atMs: 1001,
+            ),
+            ShadowDecision(
+              session: 1,
+              attempt: 0,
+              action: ShadowAction.close,
+              cause: ShadowCause.stalled,
+              atMs: 5001,
+            ),
+            ShadowDecision(
+              session: 1,
+              attempt: 0,
+              action: ShadowAction.retry,
+              cause: ShadowCause.stalled,
+              deadlineMs: 999999,
+              atMs: 5001,
+            ),
+          ]),
+      );
+      expect(bogusStall.map((d) => d.kind).toSet(), {
+        ShadowDivergenceKind.unexpected,
+      });
+    });
+
+    test('publishes real layout metadata and exercises Rust stream policy and admission profiles', () {
+      fakeAsync((async) {
+        final diagnostics = ShadowDiagnostics(capacity: 1024);
+        final bridges = <SyncEngineBridge>[];
+        final shadows = parityShadows(
+          clock: () => async.elapsed.inMilliseconds,
+          diagnostics: diagnostics,
+          bridges: bridges,
+        );
+        final cams = {'cam-1': ParityCamera('cam-1', hasSub: true)};
+        final monitor = ParityMonitor(
+          cameras: cams,
+          shadows: shadows,
+          resourceMode: 'quality',
+          simpleMode: true,
+        );
+        monitor.showPage(0);
+        async.elapse(const Duration(seconds: 2));
+        monitor.setFocus('cam-1');
+        async.elapse(const Duration(seconds: 2));
+        final layouts = [
+          for (final b in bridges)
+            for (final batch in b.batches)
+              for (final ev in batch)
+                if (ev is ReplaceLayoutEvent && ev.slots.isNotEmpty) ev,
+        ];
+        expect(layouts, isNotEmpty);
+        for (final layout in layouts) {
+          expect(layout.settings.manualStream, isNull);
+          expect(layout.settings.simpleMode, isTrue);
+          expect(layout.settings.resourceMode, EngineResourceMode.quality);
+          expect(layout.settings.profile, EngineAdmissionProfile.standard);
+          expect(layout.slots.single.hasSubStream, isTrue);
+        }
+        expect(layouts.last.focus, EngineId.of(1));
+        monitor.disposeAll();
+        async.elapse(const Duration(seconds: 10));
+        expect(diagnostics.unexpected, 0);
+        expect(diagnostics.ignoredFacts, 0);
+      });
+
+      for (final entry in [
+        (EngineAdmissionProfile.standard, 'other', 180),
+        (EngineAdmissionProfile.light, 'light', 300),
+        (EngineAdmissionProfile.television, 'other', 400),
+      ]) {
+        final run = runParity(
+          cameras: cameras(3, hasSub: true),
+          profile: entry.$1,
+          resourceMode: entry.$2,
+          script: (monitor, async) {
+            monitor.showPage(0);
+            async.elapse(const Duration(seconds: 3));
+          },
+        );
+        expectNoUnexpected(run, entry.$1.name);
+        final layouts = [
+          for (final b in run.bridges)
+            for (final batch in b.batches)
+              for (final ev in batch)
+                if (ev is ReplaceLayoutEvent && ev.slots.isNotEmpty) ev,
+        ];
+        expect(layouts.last.settings.profile, entry.$1);
+        final openTimes =
+            run
+                .side(ShadowSide.rust)
+                .where((d) => d.action == ShadowAction.open)
+                .map((d) => d.atMs!)
+                .toList()
+              ..sort();
+        expect(openTimes, hasLength(3));
+        expect(openTimes[1] - openTimes[0], greaterThanOrEqualTo(entry.$3));
+        expect(openTimes[2] - openTimes[1], greaterThanOrEqualTo(entry.$3));
+      }
+
+      final qualityAuto = runParity(
+        cameras: cameras(2, hasSub: true),
+        resourceMode: 'quality',
+        defaultStreamMode: 'auto',
+        simpleMode: false,
+        script: (monitor, async) {
+          monitor.showPage(0);
+          async.elapse(const Duration(seconds: 3));
+        },
+      );
+      expectNoUnexpected(qualityAuto, 'quality-auto');
+      expect(
+        qualityAuto.count(ShadowSide.rust, ShadowAction.open, ShadowCause.main),
+        2,
+      );
+
+      final lightDesktopFocus = runParity(
+        cameras: cameras(2, hasSub: true),
+        resourceMode: 'light',
+        simpleMode: true,
+        desktop: true,
+        script: (monitor, async) {
+          monitor.showPage(0);
+          async.elapse(const Duration(seconds: 2));
+          monitor.setFocus('cam-1');
+          async.elapse(const Duration(seconds: 2));
+        },
+      );
+      expectNoUnexpected(lightDesktopFocus, 'light-desktop-focus');
+      expect(
+        lightDesktopFocus.count(
+          ShadowSide.rust,
+          ShadowAction.open,
+          ShadowCause.main,
+        ),
+        0,
+      );
+
+      final lightMobileFocus = runParity(
+        cameras: cameras(2, hasSub: true),
+        resourceMode: 'light',
+        simpleMode: true,
+        desktop: false,
+        script: (monitor, async) {
+          monitor.showPage(0);
+          async.elapse(const Duration(seconds: 2));
+          monitor.setFocus('cam-1');
+          async.elapse(const Duration(seconds: 2));
+        },
+      );
+      expectNoUnexpected(lightMobileFocus, 'light-mobile-focus');
+      expect(
+        lightMobileFocus.count(
+          ShadowSide.rust,
+          ShadowAction.open,
+          ShadowCause.main,
+        ),
+        1,
+      );
+    });
+
+    test('unsupported codec followed by open timeout fails permanently on both sides', () {
+      fakeAsync((async) {
+        final diagnostics = ShadowDiagnostics(capacity: 1024);
+        final shadows = parityShadows(
+          clock: () => async.elapsed.inMilliseconds,
+          diagnostics: diagnostics,
+        );
+        final coordinator = RtspConnectionCoordinator(spacing: Duration.zero);
+        final session = RtspSession(
+          camera: const CameraDevice(
+            id: 'cam-1',
+            name: 'Câmera cam-1',
+            host: '192.0.2.10',
+            mainPath: '/main',
+            subPath: '/sub',
+          ),
+          password: null,
+          defaultPort: 554,
+          bufferMs: 400,
+          useMainStream: false,
+          connectionCoordinator: coordinator,
+          playerFactory: _TimeoutAfterDecodeFactory(
+            'unsupported codec sintético',
+          ),
+          shadowMonitors: shadows,
+        );
+        unawaited(session.start());
+        async.elapse(const Duration(seconds: 1));
+        expect(session.status.value, CameraPlaybackStatus.error);
+        unawaited(session.disposeSession());
+        async.elapse(const Duration(seconds: 10));
+        expect(diagnostics.unexpected, 0);
+        expect(diagnostics.ignoredFacts, 0);
+      });
+    });
+
+    test('explicit retry during transient reconnecting classifies failure count reset strictly', () {
+      fakeAsync((async) {
+        final diagnostics = ShadowDiagnostics(capacity: 1024);
+        final shadows = parityShadows(
+          clock: () => async.elapsed.inMilliseconds,
+          diagnostics: diagnostics,
+        );
+        final coordinator = RtspConnectionCoordinator(spacing: Duration.zero);
+        final cam = ParityCamera('cam-1')
+          ..open = OpenMode.error
+          ..errorMessage = 'connection refused sintético';
+        final log = EffectLog();
+        final players = <ParityPlayer>[];
+        final session = RtspSession(
+          camera: cam.device,
+          password: null,
+          defaultPort: 554,
+          bufferMs: 400,
+          useMainStream: false,
+          connectionCoordinator: coordinator,
+          playerFactory: ParityFactory(cam, log, players),
+          shadowMonitors: shadows,
+        );
+        unawaited(session.start());
+        async.elapse(const Duration(milliseconds: 500));
+        expect(session.status.value, CameraPlaybackStatus.reconnecting);
+        unawaited(session.start());
+        async.elapse(const Duration(milliseconds: 500));
+        unawaited(session.disposeSession());
+        async.elapse(const Duration(seconds: 10));
+        expect(diagnostics.unexpected, 0);
+        expect(diagnostics.ignoredFacts, 0);
+        final retryDiv = diagnostics.recent.singleWhere(
+          (d) =>
+              d.kind == ShadowDivergenceKind.failureCountAfterExplicitRetry &&
+              d.action == ShadowAction.retry,
+        );
+        expect(retryDiv.legacy!.deadlineMs, 3400);
+        expect(retryDiv.rust!.deadlineMs, 2000);
+      });
+    });
+  });
 }
 
 void randomCycle(ParityMonitor monitor, FakeAsync async, Random random) {
@@ -1179,4 +2121,93 @@ final class HangingCloseAdapter extends Fake implements PlaybackAdapter {
   void releaseDecodeBudget() {}
   @override
   Future<void> close() => Completer<void>().future;
+}
+
+final class _TimeoutAfterDecodePlayer extends Fake implements Player {
+  _TimeoutAfterDecodePlayer(this.decodeMessage);
+
+  final String decodeMessage;
+  @override
+  final ParityStreams stream = ParityStreams();
+  @override
+  PlatformPlayer? platform;
+
+  @override
+  PlayerState get state => const PlayerState();
+
+  @override
+  Future<void> open(Playable playable, {bool play = true}) async {
+    stream.errors.add(decodeMessage);
+    throw TimeoutException('open timed out');
+  }
+
+  @override
+  Future<void> setAudioTrack(AudioTrack track) async {}
+
+  @override
+  Future<void> stop() async {}
+
+  @override
+  Future<void> dispose() async {
+    stream.close();
+  }
+}
+
+final class _TimeoutController extends Fake implements VideoController {
+  _TimeoutController(this.player);
+
+  @override
+  final Player player;
+  @override
+  final notifier = ValueNotifier<PlatformVideoController?>(null);
+  @override
+  final rect = ValueNotifier<Rect?>(null);
+  @override
+  Future<void> get waitUntilFirstFrameRendered => Completer<void>().future;
+  @override
+  Future<void> setSize({int? width, int? height}) async {}
+}
+
+final class _TimeoutAfterDecodeFactory extends LegacyPlayerFactory {
+  _TimeoutAfterDecodeFactory(this.decodeMessage);
+
+  final String decodeMessage;
+
+  @override
+  Player createPlayer(PlayerConfiguration configuration) =>
+      _TimeoutAfterDecodePlayer(decodeMessage);
+
+  @override
+  VideoController createController(
+    Player player,
+    VideoControllerConfiguration configuration,
+  ) => _TimeoutController(player);
+}
+
+final class _InterceptingBridge implements EngineBridge {
+  _InterceptingBridge(this.inner, this.transformOutput, {this.transformInput});
+
+  final EngineBridge inner;
+  final EngineStepOutput Function(EngineStepOutput output) transformOutput;
+  final EngineEvent Function(EngineEvent event)? transformInput;
+  late final Stream<EngineStepOutput> _outputs = inner.outputs.map(
+    transformOutput,
+  );
+
+  @override
+  EngineBridgeState get state => inner.state;
+  @override
+  EngineBridgeFailure? get failure => inner.failure;
+  @override
+  Stream<EngineStepOutput> get outputs => _outputs;
+  @override
+  Stream<EngineBridgeFailure> get failures => inner.failures;
+  @override
+  Future<EngineBridgeFailure?> start(EngineConfig config) =>
+      inner.start(config);
+  @override
+  EngineAdmission submit(EngineEvent event) =>
+      inner.submit(transformInput?.call(event) ?? event);
+  @override
+  Future<void> shutdown() => inner.shutdown();
 }

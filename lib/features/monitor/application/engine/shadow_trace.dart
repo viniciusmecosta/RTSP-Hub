@@ -101,7 +101,7 @@ enum ShadowDivergenceKind {
     expected: false,
     registered: true,
     reason:
-        'a nova tentativa explícita após erro permanente zera a contagem de '
+        'a nova tentativa explícita em erro ou reconexão zera a contagem de '
         'falhas no núcleo; o legado mantém a contagem e alonga o intervalo',
   );
 
@@ -260,16 +260,19 @@ final class ShadowHints {
     this.agedAdmission = false,
     this.queueSaturated = false,
     this.fitError = false,
+    this.explicitRetryReset = false,
   });
 
   final bool agedAdmission;
   final bool queueSaturated;
   final bool fitError;
+  final bool explicitRetryReset;
 
   ShadowHints merge(ShadowHints other) => ShadowHints(
     agedAdmission: agedAdmission || other.agedAdmission,
     queueSaturated: queueSaturated || other.queueSaturated,
     fitError: fitError || other.fitError,
+    explicitRetryReset: explicitRetryReset || other.explicitRetryReset,
   );
 }
 
@@ -300,6 +303,14 @@ abstract final class ShadowTrace {
   static int roundDeadline(int milliseconds) =>
       ((milliseconds + 50) ~/ 100) * 100;
 
+  static final Set<int> _retryBands = {
+    for (var failures = 1; failures <= 32; failures++)
+      ReconnectPolicy.delayFor(failures).inMilliseconds,
+  };
+
+  static bool isValidRetryBand(int? delayMs) =>
+      delayMs != null && _retryBands.contains(delayMs);
+
   static int retryBand(int delayMs) {
     for (var failures = 1; failures <= 32; failures++) {
       final low = ReconnectPolicy.delayFor(failures).inMilliseconds;
@@ -317,13 +328,14 @@ abstract final class ShadowTrace {
     required int attempt,
     required ShadowAttemptTrace trace,
     List<ShadowAttemptTrace> history = const [],
+    bool? failedSinceReady,
   }) {
     final found = <ShadowDivergence>[];
     final previous = history.isEmpty ? null : history.last;
     final kindForMissingRust = _missingRustAttempt(trace, previous)
         ? ShadowDivergenceKind.permanentErrorAfterResume
         : null;
-    final afterPermanent = _failedSinceReady(history);
+    final afterPermanent = failedSinceReady ?? _failedSinceReady(history);
     final race = _retryRace(trace, previous);
     final kindForMissingLegacy = race && trace.legacy.isEmpty
         ? ShadowDivergenceKind.retryJitterRace
@@ -364,10 +376,27 @@ abstract final class ShadowTrace {
       if (singular.contains(action)) {
         final l = legacy.isEmpty ? null : legacy.first;
         final r = rust.isEmpty ? null : rust.first;
+        if (legacy.length > 1 || rust.length > 1) {
+          found.add(
+            ShadowDivergence(
+              session: session,
+              attempt: attempt,
+              action: action,
+              legacy: l,
+              rust: r,
+              legacyCount: legacy.length,
+              rustCount: rust.length,
+              kind: ShadowDivergenceKind.unexpected,
+            ),
+          );
+          continue;
+        }
         if (l != null && r != null && l.sameAs(r)) continue;
         final skewClose =
-            closeRace &&
-            (action == ShadowAction.close || action == ShadowAction.retry);
+            closeRace != null &&
+            (action == ShadowAction.close ||
+                (action == ShadowAction.retry &&
+                    _retryMatchesCloseSkew(closeRace, l, r)));
         found.add(
           ShadowDivergence(
             session: session,
@@ -441,16 +470,22 @@ abstract final class ShadowTrace {
     if (rust == null && missingRust != null) return missingRust;
     if (legacy == null && missingLegacy != null) return missingLegacy;
     if (action == ShadowAction.retry &&
-        afterPermanent &&
+        (hints.explicitRetryReset || afterPermanent) &&
         legacy != null &&
         rust != null &&
-        legacy.cause == rust.cause) {
+        legacy.cause == rust.cause &&
+        isValidRetryBand(legacy.deadlineMs) &&
+        isValidRetryBand(rust.deadlineMs) &&
+        rust.deadlineMs! < legacy.deadlineMs!) {
       return ShadowDivergenceKind.failureCountAfterExplicitRetry;
     }
     if (action == ShadowAction.open && rust == null && hints.queueSaturated) {
       return ShadowDivergenceKind.queueCap;
     }
-    if (action == ShadowAction.open && hints.agedAdmission) {
+    if (action == ShadowAction.open &&
+        hints.agedAdmission &&
+        rust != null &&
+        (legacy == null || legacy.sameAs(rust))) {
       return ShadowDivergenceKind.queueAging;
     }
     if (action == ShadowAction.texture && hints.fitError) {
@@ -505,7 +540,7 @@ abstract final class ShadowTrace {
   static bool _isTimerCause(ShadowCause cause) =>
       cause == ShadowCause.timeout || cause == ShadowCause.stalled;
 
-  static bool _closePhaseSkew(
+  static ({bool legacyTimed, ShadowDecision timerClose})? _closePhaseSkew(
     List<ShadowDecision> legacy,
     List<ShadowDecision> rust,
   ) {
@@ -520,7 +555,7 @@ abstract final class ShadowTrace {
         rClose == null ||
         lClose.atMs == null ||
         rClose.atMs == null) {
-      return false;
+      return null;
     }
     final bool legacyTimed;
     if (_isTimerCause(lClose.cause) && rClose.cause == ShadowCause.intent) {
@@ -529,18 +564,50 @@ abstract final class ShadowTrace {
         lClose.cause == ShadowCause.intent) {
       legacyTimed = false;
     } else {
-      return false;
+      return null;
     }
     final timerClose = legacyTimed ? lClose : rClose;
     final intentClose = legacyTimed ? rClose : lClose;
     final timerOpen = legacyTimed ? lOpen : rOpen;
     final intentOpen = legacyTimed ? rOpen : lOpen;
     final gap = intentClose.atMs! - timerClose.atMs!;
-    if (gap <= 0) return false;
+    if (gap <= 0) return null;
     if (timerClose.cause == ShadowCause.timeout) {
-      return timerOpen < intentOpen && gap <= intentOpen - timerOpen;
+      if (timerOpen < intentOpen && gap <= intentOpen - timerOpen) {
+        return (legacyTimed: legacyTimed, timerClose: timerClose);
+      }
+      return null;
     }
-    return gap < healthIntervalMs;
+    final timerSide = legacyTimed ? legacy : rust;
+    final intentSide = legacyTimed ? rust : legacy;
+    final timerReady = _firstAction(timerSide, ShadowAction.ready)?.atMs;
+    final intentReady = _firstAction(intentSide, ShadowAction.ready)?.atMs;
+    if (timerReady == null || intentReady == null) return null;
+    final timerBase = legacyTimed ? timerOpen : timerReady;
+    if (timerClose.atMs! < timerBase + healthIntervalMs) return null;
+    final intentBase = legacyTimed ? intentReady : intentOpen;
+    final elapsed = timerClose.atMs! - intentBase;
+    final nextIntentTick = elapsed < healthIntervalMs
+        ? intentBase + healthIntervalMs
+        : intentBase + ((elapsed ~/ healthIntervalMs) + 1) * healthIntervalMs;
+    if (gap < healthIntervalMs && intentClose.atMs! <= nextIntentTick) {
+      return (legacyTimed: legacyTimed, timerClose: timerClose);
+    }
+    return null;
+  }
+
+  static bool _retryMatchesCloseSkew(
+    ({bool legacyTimed, ShadowDecision timerClose}) skew,
+    ShadowDecision? legacy,
+    ShadowDecision? rust,
+  ) {
+    final timerRetry = skew.legacyTimed ? legacy : rust;
+    final intentRetry = skew.legacyTimed ? rust : legacy;
+    return intentRetry == null &&
+        timerRetry != null &&
+        timerRetry.cause == skew.timerClose.cause &&
+        timerRetry.atMs == skew.timerClose.atMs &&
+        isValidRetryBand(timerRetry.deadlineMs);
   }
 
   static bool _edgePhaseSkew(
@@ -615,23 +682,44 @@ abstract final class ShadowTrace {
     final presentBefore = trace.legacy.isEmpty
         ? previous.rust
         : previous.legacy;
-    ShadowDecision? find(List<ShadowDecision> list, ShadowAction action) =>
-        list.where((d) => d.action == action).firstOrNull;
-    final retry = find(absentBefore, ShadowAction.retry);
-    final own = find(presentBefore, ShadowAction.retry);
-    final closed = find(absentBefore, ShadowAction.close)?.atMs;
-    final open = find(present, ShadowAction.open)?.atMs;
-    final band = retry?.deadlineMs;
+    final presentOpens = [
+      for (final d in present)
+        if (d.action == ShadowAction.open) d,
+    ];
+    final presentCloses = [
+      for (final d in present)
+        if (d.action == ShadowAction.close) d,
+    ];
+    if (presentOpens.length != 1 || presentCloses.length != 1) return false;
+    final retry = _firstAction(absentBefore, ShadowAction.retry);
+    final own = _firstAction(presentBefore, ShadowAction.retry);
+    final absentClosed = _firstAction(absentBefore, ShadowAction.close)?.atMs;
+    final presentClosedBefore = _firstAction(
+      presentBefore,
+      ShadowAction.close,
+    )?.atMs;
+    final openAt = presentOpens.single.atMs;
+    final closeAt = presentCloses.single.atMs;
+    final absentBand = retry?.deadlineMs;
+    final ownBand = own?.deadlineMs;
     if (retry == null ||
         own == null ||
         own.cause != retry.cause ||
-        closed == null ||
-        open == null ||
-        band == null) {
+        absentClosed == null ||
+        presentClosedBefore == null ||
+        openAt == null ||
+        closeAt == null ||
+        !isValidRetryBand(absentBand) ||
+        !isValidRetryBand(ownBand)) {
       return false;
     }
-    final jitter = min(1500, band ~/ 5);
-    return open <= closed + band + jitter + admissionHorizonMs;
+    final jitter = min(1500, absentBand! ~/ 5);
+    final ceiling = absentClosed + absentBand + jitter + admissionHorizonMs;
+    final floor = presentClosedBefore + ownBand! - 100;
+    return openAt >= floor &&
+        openAt <= ceiling &&
+        closeAt >= openAt &&
+        closeAt <= ceiling;
   }
 
   static bool _failedSinceReady(List<ShadowAttemptTrace> history) {
