@@ -2176,3 +2176,125 @@ fn resume_skips_stuck_first_slot_and_restores_healthy_peers() {
         assert!(h.view(3).ready && h.view(3).stream == StreamKind::Main);
     }
 }
+
+#[test]
+fn expired_nonref_applied_fifo_after_rejected_nonref_requires_default_before_drops() {
+    let quality = LayoutSettings {
+        resource_mode: ResourceMode::Quality,
+        ..Default::default()
+    };
+    let grid = |rev, focus| layout_with(rev, quality, vec![slot(1), slot(2)], focus);
+
+    for deliver_op2_applied in [true, false] {
+        let mut h = loaded_sized_open_cap(0);
+        let v2 = h.view(2);
+
+        let fx_focus_1 = h.send(6_000, vec![grid(2, Some(1))]);
+        let op2 = fx_focus_1
+            .iter()
+            .find_map(|e| match e {
+                Effect::SetDecodeBudget(t, SkipFrame::NonRef) if t.session == v2.session => {
+                    Some(*t)
+                }
+                _ => None,
+            })
+            .expect("op2 nonref");
+
+        h.send(6_750, vec![Input::Tick]);
+        let fx_unfocus_1 = h.send(6_800, vec![grid(3, None)]);
+        assert!(!fx_unfocus_1.iter().any(|e| {
+            matches!(e, Effect::SetDecodeBudget(t, SkipFrame::Default) if t.session == v2.session)
+        }));
+
+        let fx_focus_2 = h.send(6_900, vec![grid(4, Some(1))]);
+        let op3 = fx_focus_2
+            .iter()
+            .find_map(|e| match e {
+                Effect::SetDecodeBudget(t, SkipFrame::NonRef) if t.session == v2.session => {
+                    Some(*t)
+                }
+                _ => None,
+            })
+            .expect("op3 nonref");
+        assert!(op3.op > op2.op);
+
+        if deliver_op2_applied {
+            h.send(
+                7_000,
+                vec![Input::EffectResult(op2, EffectOutcome::Applied)],
+            );
+        }
+        h.send(
+            7_050,
+            vec![Input::EffectResult(
+                op3,
+                EffectOutcome::Failed(EffectError::Rejected),
+            )],
+        );
+
+        let unfocus_start = h.log.len();
+        let fx_unfocus_2 = h.send(7_100, vec![grid(5, None)]);
+        let op4 = fx_unfocus_2
+            .iter()
+            .find_map(|e| match e {
+                Effect::SetDecodeBudget(t, SkipFrame::Default) if t.session == v2.session => {
+                    Some(*t)
+                }
+                _ => None,
+            })
+            .expect("op4 default");
+        assert!(op4.op > op3.op);
+
+        for i in 1..=6 {
+            let at = 7_100 + 5_000 * i;
+            h.advance_to(at - 1_000);
+            h.send(
+                at,
+                vec![Input::Metrics(MetricsSample {
+                    session: Some((v2.session, v2.generation)),
+                    sample: drops(25, 125),
+                })],
+            );
+        }
+        assert_eq!(h.state().adaptive.step, AdaptiveStep::None);
+        assert_eq!(h.state().adaptive.reason, AdaptiveReason::None);
+
+        let default_writes: Vec<u64> = h.log[unfocus_start..]
+            .iter()
+            .filter_map(|(t, e)| {
+                matches!(e, Effect::SetDecodeBudget(target, SkipFrame::Default) if target.session == v2.session)
+                    .then_some(*t)
+            })
+            .collect();
+        assert_eq!(default_writes, vec![7_100]);
+
+        let confirm_at = h.now + 1_000;
+        h.send(
+            confirm_at,
+            vec![Input::EffectResult(op4, EffectOutcome::Applied)],
+        );
+
+        h.send(
+            confirm_at + 4_000,
+            vec![Input::Metrics(MetricsSample {
+                session: Some((v2.session, v2.generation)),
+                sample: drops(25, 125),
+            })],
+        );
+        assert_eq!(h.state().adaptive.step, AdaptiveStep::None);
+
+        for i in 1..=4 {
+            let at = confirm_at + 5_000 * i;
+            h.advance_to(at - 1_000);
+            h.send(
+                at,
+                vec![Input::Metrics(MetricsSample {
+                    session: Some((v2.session, v2.generation)),
+                    sample: drops(25, 125),
+                })],
+            );
+        }
+        assert_eq!(h.state().adaptive.step, AdaptiveStep::DeferAndSpace);
+        assert_eq!(h.state().adaptive.reason, AdaptiveReason::FrameDrops);
+    }
+}

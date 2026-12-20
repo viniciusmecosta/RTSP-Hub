@@ -107,6 +107,12 @@ impl DecodeBudget {
         }
     }
 
+    pub(crate) fn clear_applied(&mut self) {
+        if !self.disposed {
+            self.applied = None;
+        }
+    }
+
     pub fn set_background(&mut self, now: Millis, background: bool) -> Option<ApplyRequest> {
         self.set_skip_frame(now, SkipFrame::for_background(background))
     }

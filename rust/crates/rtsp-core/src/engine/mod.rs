@@ -856,6 +856,9 @@ impl Engine {
             latency: LatencyGuard::standard(),
             budget: DecodeBudget::new(),
             budget_op: None,
+            pending_non_default_ops: Vec::new(),
+            dirty_non_default: None,
+            last_default_applied_op: None,
             desired_skip: None,
             confirmed_skip: None,
             budget_changed_at: now,
@@ -890,6 +893,14 @@ impl Engine {
         if transition {
             live.desired_skip = Some(skip_frame);
             live.budget_changed_at = now;
+        }
+        if self.adaptive.enabled()
+            && transition
+            && skip_frame == SkipFrame::Default
+            && (live.dirty_non_default.is_some() || live.has_superseded_non_default())
+            && live.budget.applied_skip_frame() == Some(SkipFrame::Default)
+        {
+            live.budget.clear_applied();
         }
         if (retry_unchanged_budget || transition)
             && let Some(request) = live.budget.set_skip_frame(now, skip_frame)
@@ -995,6 +1006,7 @@ impl Engine {
                 }
             }
             Phase::Live(live) if live.attempt.generation.is_current(target.generation) => {
+                let pending_non_default = live.take_pending_non_default(target.op);
                 if let Some((op, token, skip)) = live.budget_op
                     && op == target.op
                 {
@@ -1002,7 +1014,9 @@ impl Engine {
                     live.budget_changed_at = now;
                     let result = match outcome {
                         EffectOutcome::Applied => {
-                            live.confirmed_skip = Some(skip);
+                            if live.record_budget_applied(op, skip) {
+                                live.confirmed_skip = Some(skip);
+                            }
                             ApplyOutcome::Applied
                         }
                         EffectOutcome::Failed(_) => ApplyOutcome::Failed,
@@ -1025,6 +1039,14 @@ impl Engine {
                             request,
                             fx,
                         );
+                    }
+                } else if let Some((op, skip)) = pending_non_default {
+                    live.budget_changed_at = now;
+                    if outcome == EffectOutcome::Applied && live.record_budget_applied(op, skip) {
+                        live.confirmed_skip = Some(skip);
+                        if self.adaptive.enabled() {
+                            live.budget.note_applied(skip);
+                        }
                     }
                 }
                 None
@@ -1184,6 +1206,8 @@ impl Engine {
             && !live.network_degraded
             && live.confirmed_skip == Some(SkipFrame::Default)
             && live.budget_op.is_none()
+            && live.pending_non_default_ops.is_empty()
+            && live.dirty_non_default.is_none()
             && !live.budget.is_pending()
             && self.now.saturating_elapsed_since(live.live_since) >= WARMUP_DURATION
             && self.now.saturating_elapsed_since(live.budget_changed_at) >= WINDOW_DURATION
@@ -1458,6 +1482,9 @@ fn emit_budget_request(
     fx: &mut Vec<Effect>,
 ) {
     let op = issue(next_op);
+    if request.value != SkipFrame::Default {
+        live.push_pending_non_default(op, request.value);
+    }
     live.budget_op = Some((op, request.token, request.value));
     fx.push(Effect::SetDecodeBudget(
         Target {

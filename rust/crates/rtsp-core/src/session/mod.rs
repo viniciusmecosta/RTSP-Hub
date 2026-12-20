@@ -125,6 +125,8 @@ pub(crate) struct Opening {
     pub decode: Option<FailureKind>,
 }
 
+const MAX_PENDING_NON_DEFAULT_OPS: usize = 16;
+
 #[derive(Debug, Clone)]
 pub(crate) struct Live {
     pub attempt: Attempt,
@@ -137,11 +139,78 @@ pub(crate) struct Live {
     pub latency: LatencyGuard,
     pub budget: DecodeBudget,
     pub budget_op: Option<(OpId, ApplyToken, SkipFrame)>,
+    pub pending_non_default_ops: Vec<(OpId, SkipFrame)>,
+    pub dirty_non_default: Option<(OpId, SkipFrame)>,
+    pub last_default_applied_op: Option<OpId>,
     pub desired_skip: Option<SkipFrame>,
     pub confirmed_skip: Option<SkipFrame>,
     pub budget_changed_at: Millis,
     pub texture: Option<RenderSize>,
     pub hidden_texture_reduced: bool,
+}
+
+impl Live {
+    pub fn push_pending_non_default(&mut self, op: OpId, skip: SkipFrame) {
+        if self.pending_non_default_ops.len() >= MAX_PENDING_NON_DEFAULT_OPS {
+            let (evicted_op, evicted_skip) = self.pending_non_default_ops.remove(0);
+            if self
+                .last_default_applied_op
+                .is_none_or(|default_op| evicted_op > default_op)
+            {
+                self.note_dirty_non_default(evicted_op, evicted_skip);
+            }
+        }
+        self.pending_non_default_ops.push((op, skip));
+    }
+
+    pub fn take_pending_non_default(&mut self, op: OpId) -> Option<(OpId, SkipFrame)> {
+        self.pending_non_default_ops
+            .iter()
+            .position(|(pending_op, _)| *pending_op == op)
+            .map(|index| self.pending_non_default_ops.remove(index))
+    }
+
+    pub fn has_superseded_non_default(&self) -> bool {
+        let active_op = self.budget_op.map(|(op, _, _)| op);
+        self.pending_non_default_ops
+            .iter()
+            .any(|(op, _)| Some(*op) != active_op)
+    }
+
+    pub fn record_budget_applied(&mut self, op: OpId, skip: SkipFrame) -> bool {
+        if skip == SkipFrame::Default {
+            let latest = self
+                .last_default_applied_op
+                .map_or(op, |previous| previous.max(op));
+            self.last_default_applied_op = Some(latest);
+            self.pending_non_default_ops
+                .retain(|(pending_op, _)| *pending_op > latest);
+            if self
+                .dirty_non_default
+                .is_some_and(|(dirty_op, _)| latest > dirty_op)
+            {
+                self.dirty_non_default = None;
+            }
+            return true;
+        }
+        if self
+            .last_default_applied_op
+            .is_some_and(|default_op| op <= default_op)
+        {
+            return false;
+        }
+        self.note_dirty_non_default(op, skip);
+        true
+    }
+
+    fn note_dirty_non_default(&mut self, op: OpId, skip: SkipFrame) {
+        if self
+            .dirty_non_default
+            .is_none_or(|(previous, _)| op >= previous)
+        {
+            self.dirty_non_default = Some((op, skip));
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
