@@ -23,6 +23,7 @@ import 'package:rtsp_hub/features/monitor/domain/rtsp_render_size.dart';
 import 'package:rtsp_hub/features/monitor/presentation/monitor_page.dart';
 import 'package:rtsp_hub/features/settings/application/engine_diagnostics_source.dart';
 import 'package:rtsp_hub/features/settings/presentation/engine_diagnostics_panel.dart';
+import 'package:rtsp_hub/shared/infrastructure/preferences/engine_recovery_preference.dart';
 
 import 'engine_parity_support.dart';
 import 'global_connection_backup_test.dart'
@@ -1505,6 +1506,264 @@ void main() {
       });
     });
   }
+
+  testWidgets(
+    'monitor syncs adaptive toggle with local recovery and preserves it across remount',
+    (tester) async {
+      final recovery = EngineRecovery(
+        preference: _InMemoryRecoveryPreference(),
+      );
+      const cameras = [
+        CameraDevice(
+          id: 'c1',
+          name: 'Cam 1',
+          host: '10.0.0.10',
+          mainPath: '/cam/c1/main',
+          subPath: '/cam/c1/sub',
+        ),
+      ];
+      final repo = MemoryRepository()
+        ..value = const AppConfiguration(
+          simpleMode: false,
+          resourceMode: 'quality',
+          defaultStreamMode: 'auto',
+          monitorPageSize: 4,
+          cameras: cameras,
+          layoutId: 'SINGLE',
+          slotCameraIds: ['c1'],
+          tutorialCompleted: true,
+        );
+      final store = AppStore(
+        repository: repo,
+        credentials: MemoryCredentials(),
+        snapshotStore: _MemorySnapshots(),
+      );
+      addTearDown(store.dispose);
+      await store.load();
+
+      late FakeEngineBridge bridge;
+      Widget buildMonitor() => AppScope(
+        store: store,
+        child: MaterialApp(
+          home: MonitorPage(
+            now: tester.binding.clock.now,
+            onExit: () {},
+            onConfigure: () {},
+            engineFlags: const EngineFlags(
+              engine: EngineMode.rust,
+              adaptive: true,
+              deferThumbnails: true,
+            ),
+            engineRecovery: recovery,
+            fallbackLatch: EngineFallbackLatch(),
+            bridgeFactory: ({required clock, required latch}) =>
+                bridge = FakeEngineBridge(latch: latch),
+          ),
+        ),
+      );
+
+      await tester.pumpWidget(buildMonitor());
+      await tester.pump();
+      bridge.flush();
+      await tester.sendKeyEvent(LogicalKeyboardKey.f3);
+      await tester.pump();
+      await tester.tap(find.byKey(const ValueKey('monitor-adaptive-toggle')));
+      await tester.pump();
+      expect(recovery.adaptiveOverride.value, isFalse);
+
+      await tester.pumpWidget(const SizedBox());
+      await tester.pump();
+
+      await tester.pumpWidget(buildMonitor());
+      await tester.pump();
+      bridge.flush();
+      final sample = (await tester.runAsync(
+        EngineDiagnosticsFeed.instance.read,
+      ))!;
+      expect(sample.$1!.engine!.adaptiveEnabled, isFalse);
+
+      await tester.pumpWidget(const SizedBox());
+      await tester.pump();
+    },
+  );
+
+  testWidgets(
+    'rust mode reports real openingConnections and queuedOpens through diagnostics feed',
+    (tester) async {
+      final cameras = [
+        for (var i = 1; i <= 4; i++)
+          CameraDevice(
+            id: 'c$i',
+            name: 'Cam $i',
+            host: '10.0.0.10',
+            mainPath: '/cam/c$i/main',
+            subPath: '/cam/c$i/sub',
+          ),
+      ];
+      final repo = MemoryRepository()
+        ..value = AppConfiguration(
+          simpleMode: false,
+          resourceMode: 'quality',
+          defaultStreamMode: 'auto',
+          monitorPageSize: 4,
+          cameras: cameras,
+          layoutId: 'GRID_4',
+          slotCameraIds: cameras.map((c) => c.id).toList(),
+          tutorialCompleted: true,
+        );
+      final store = AppStore(
+        repository: repo,
+        credentials: MemoryCredentials(),
+        snapshotStore: _MemorySnapshots(),
+      );
+      addTearDown(store.dispose);
+      await store.load();
+
+      late FakeEngineBridge bridge;
+      await tester.pumpWidget(
+        AppScope(
+          store: store,
+          child: MaterialApp(
+            home: MonitorPage(
+              now: tester.binding.clock.now,
+              onExit: () {},
+              onConfigure: () {},
+              playerFactory: const _ScreenshotPlayerFactory([]),
+              engineFlags: const EngineFlags(
+                engine: EngineMode.rust,
+                adaptive: true,
+                deferThumbnails: true,
+              ),
+              fallbackLatch: EngineFallbackLatch(),
+              bridgeFactory: ({required clock, required latch}) =>
+                  bridge = FakeEngineBridge(latch: latch),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      bridge.flush();
+
+      final layout = bridge.sentBatches
+          .expand((batch) => batch)
+          .whereType<ReplaceLayoutEvent>()
+          .last;
+      EngineId sourceAt(int index) => layout.slots[index].source;
+
+      bridge.emit(
+        EngineStepOutput(
+          seq: bridge.nextSeq(),
+          effects: [
+            OpenEffect(
+              EngineTarget(
+                op: EngineId.of(1),
+                session: EngineId.of(1),
+                generation: EngineId.of(1),
+              ),
+              source: sourceAt(0),
+              revision: EngineId.of(1),
+              stream: EngineStreamKind.sub,
+              options: const EngineOpenOptions(
+                bufferBytes: 512000,
+                liveTuning: false,
+              ),
+              deadlineMs: 10000,
+            ),
+            OpenEffect(
+              EngineTarget(
+                op: EngineId.of(2),
+                session: EngineId.of(2),
+                generation: EngineId.of(1),
+              ),
+              source: sourceAt(1),
+              revision: EngineId.of(1),
+              stream: EngineStreamKind.sub,
+              options: const EngineOpenOptions(
+                bufferBytes: 512000,
+                liveTuning: false,
+              ),
+              deadlineMs: 10000,
+            ),
+            PublishStateEffect(
+              pendingOpens: 2,
+              adaptive: EngineAdaptiveState.disabled,
+              sessions: [
+                EngineSessionView(
+                  session: EngineId.of(1),
+                  source: sourceAt(0),
+                  generation: EngineId.of(1),
+                  status: EngineSessionStatus.connecting,
+                  ready: false,
+                  frameSignal: false,
+                  stream: EngineStreamKind.sub,
+                ),
+                EngineSessionView(
+                  session: EngineId.of(2),
+                  source: sourceAt(1),
+                  generation: EngineId.of(1),
+                  status: EngineSessionStatus.connecting,
+                  ready: false,
+                  frameSignal: false,
+                  stream: EngineStreamKind.sub,
+                ),
+                EngineSessionView(
+                  session: EngineId.of(3),
+                  source: sourceAt(2),
+                  generation: EngineId.of(1),
+                  status: EngineSessionStatus.connecting,
+                  ready: false,
+                  frameSignal: false,
+                  stream: EngineStreamKind.sub,
+                ),
+                EngineSessionView(
+                  session: EngineId.of(4),
+                  source: sourceAt(3),
+                  generation: EngineId.of(1),
+                  status: EngineSessionStatus.reconnecting,
+                  ready: false,
+                  frameSignal: false,
+                  stream: EngineStreamKind.sub,
+                  retryAtMs: 5000,
+                ),
+              ],
+            ),
+          ],
+        ),
+      );
+      await tester.pump();
+
+      final sample = (await tester.runAsync(
+        EngineDiagnosticsFeed.instance.read,
+      ))!;
+      expect(sample.$1!.openingConnections, const MetricKnown(2));
+      expect(sample.$1!.queuedOpens, const MetricKnown(1));
+
+      await tester.pumpWidget(const SizedBox());
+      await tester.pump(const Duration(seconds: 10));
+    },
+  );
+
+  test(
+    'first adaptive probe populates decoder and droppedFrames without F3',
+    () {
+      fakeAsync((async) {
+        final specs = {
+          'c1': _CameraSpec('c1')
+            ..decodeDrops = 2
+            ..renderDrops = 1,
+        };
+        final controller = _controller(async, specs);
+        controller.syncLayout(_layoutIntent(specs));
+        async.elapse(const Duration(seconds: 6));
+        expect(specs['c1']!.probeMetricsCalls, greaterThanOrEqualTo(1));
+        final session = controller.sessionFor('c1')!;
+        expect(session.hardwareDecoder, 'vaapi');
+        expect(session.droppedFrames, 3);
+        controller.dispose();
+        async.flushMicrotasks();
+      });
+    },
+  );
 }
 
 final class _ScreenshotPlayerStream extends Fake implements PlayerStream {
@@ -1634,4 +1893,33 @@ final class _ScreenshotPlayerFactory extends LegacyPlayerFactory {
     Player player,
     VideoControllerConfiguration configuration,
   ) => _ScreenshotController(player);
+}
+
+class _InMemoryRecoveryPreference extends EngineRecoveryPreference {
+  bool legacyStored = false;
+  bool? adaptiveStored;
+
+  @override
+  Future<LocalEnginePreferences> readAll() async => LocalEnginePreferences(
+    legacyEngine: legacyStored,
+    adaptiveEnabled: adaptiveStored,
+  );
+
+  @override
+  Future<bool> read() async => legacyStored;
+
+  @override
+  Future<bool?> readAdaptive() async => adaptiveStored;
+
+  @override
+  Future<bool> write(bool legacyEngine) async {
+    legacyStored = legacyEngine;
+    return true;
+  }
+
+  @override
+  Future<bool> writeAdaptive(bool? enabled) async {
+    adaptiveStored = enabled;
+    return true;
+  }
 }

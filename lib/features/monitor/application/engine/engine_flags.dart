@@ -74,6 +74,22 @@ class EngineFlags {
   final bool openCap;
   final bool deferThumbnails;
 
+  EngineFlags copyWith({
+    TextureMode? texture,
+    WindowsQueueMode? windowsQueue,
+    EngineMode? engine,
+    bool? adaptive,
+    bool? openCap,
+    bool? deferThumbnails,
+  }) => EngineFlags(
+    texture: texture ?? this.texture,
+    windowsQueue: windowsQueue ?? this.windowsQueue,
+    engine: engine ?? this.engine,
+    adaptive: adaptive ?? this.adaptive,
+    openCap: openCap ?? this.openCap,
+    deferThumbnails: deferThumbnails ?? this.deferThumbnails,
+  );
+
   bool sizesTexturesOn(String operatingSystem) => switch (texture) {
     TextureMode.legacy => operatingSystem == 'linux',
     TextureMode.cell =>

@@ -2,14 +2,39 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../../shared/infrastructure/preferences/engine_recovery_preference.dart';
 
-class EngineRecoveryTile extends StatelessWidget {
+class EngineRecoveryTile extends StatefulWidget {
   const EngineRecoveryTile({this.recovery, super.key});
 
   final EngineRecovery? recovery;
 
   @override
+  State<EngineRecoveryTile> createState() => _EngineRecoveryTileState();
+}
+
+class _EngineRecoveryTileState extends State<EngineRecoveryTile> {
+  bool _saving = false;
+
+  Future<void> _toggle(EngineRecovery state, bool value) async {
+    if (_saving) return;
+    setState(() => _saving = true);
+    final bool saved;
+    try {
+      saved = await state.request(value);
+    } finally {
+      if (mounted) setState(() => _saving = false);
+    }
+    if (!saved && mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Não foi possível salvar esta preferência.'),
+        ),
+      );
+    }
+  }
+
+  @override
   Widget build(BuildContext context) {
-    final state = recovery ?? EngineRecovery.instance;
+    final state = widget.recovery ?? EngineRecovery.instance;
     return Card(
       child: ValueListenableBuilder<bool>(
         valueListenable: state.requested,
@@ -23,16 +48,7 @@ class EngineRecoveryTile extends StatelessWidget {
             ].join(' '),
           ),
           value: requested,
-          onChanged: (value) async {
-            final saved = await state.request(value);
-            if (!saved && context.mounted) {
-              ScaffoldMessenger.of(context).showSnackBar(
-                const SnackBar(
-                  content: Text('Não foi possível salvar esta preferência.'),
-                ),
-              );
-            }
-          },
+          onChanged: _saving ? null : (value) => _toggle(state, value),
         ),
       ),
     );

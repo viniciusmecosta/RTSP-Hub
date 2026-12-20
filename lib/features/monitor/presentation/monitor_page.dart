@@ -26,6 +26,7 @@ import '../application/rtsp_connection_coordinator.dart';
 import '../domain/rtsp_live_tuning.dart';
 import '../domain/stream_selection_policy.dart';
 import '../domain/monitor_paging_policy.dart';
+import '../../../shared/infrastructure/preferences/engine_recovery_preference.dart';
 import '../../../shared/platform/device_environment.dart';
 import 'widgets/monitor_camera_tile.dart';
 import 'widgets/monitor_camera_viewport.dart';
@@ -55,6 +56,7 @@ class MonitorPage extends StatefulWidget {
     this.fallbackLatch,
     this.shadowMonitors,
     this.onDiagnostics,
+    this.engineRecovery,
     super.key,
   });
 
@@ -71,6 +73,7 @@ class MonitorPage extends StatefulWidget {
   final EngineFallbackLatch? fallbackLatch;
   final ShadowMonitors? shadowMonitors;
   final ValueChanged<MonitorEngineDiagnostics>? onDiagnostics;
+  final EngineRecovery? engineRecovery;
 
   @override
   State<MonitorPage> createState() => _MonitorPageState();
@@ -81,6 +84,7 @@ class _MonitorPageState extends State<MonitorPage> with WidgetsBindingObserver {
   final Set<String> _snapshotAttempts = {};
   late final bool _deferThumbnails;
   late final bool _adaptiveConfigured;
+  late final EngineRecovery? _recovery;
   bool _adaptiveDeferThumbnails = false;
   final Map<String, (RtspSession, VoidCallback)> _thumbnailWatchers = {};
   final Map<String, RtspSession> _readyThumbnails = {};
@@ -129,11 +133,22 @@ class _MonitorPageState extends State<MonitorPage> with WidgetsBindingObserver {
                 deferThumbnails: EngineFlags.current.deferThumbnails,
               )
             : null);
-    final effectiveFlags = flags ?? EngineFlags.current;
+    final recovery =
+        widget.engineRecovery ??
+        (widget.engineFlags == null ? EngineRecovery.instance : null);
+    _recovery = recovery;
+    final adaptiveOverride = recovery?.adaptiveOverride.value;
+    final baseFlags = flags ?? EngineFlags.current;
+    final effectiveFlags =
+        adaptiveOverride != null &&
+            !(recovery?.appliedAtLaunch ?? false) &&
+            baseFlags.engine == EngineMode.rust
+        ? baseFlags.copyWith(adaptive: adaptiveOverride)
+        : baseFlags;
     _deferThumbnails = effectiveFlags.deferThumbnails;
     _adaptiveConfigured = effectiveFlags.adaptive;
     _controller = MonitorController(
-      flags: flags,
+      flags: effectiveFlags,
       bridgeFactory: widget.bridgeFactory,
       clock: widget.engineClock,
       fallbackLatch: widget.fallbackLatch,
@@ -177,7 +192,6 @@ class _MonitorPageState extends State<MonitorPage> with WidgetsBindingObserver {
 
   MonitorMetricsSample _metricsSample() {
     final sessions = _controller.sessions.values.toList();
-    final coordinator = _controller.connectionCoordinator;
     final diagnostics = _controller.diagnostics.value;
     final adaptation = diagnostics.effectiveMode == EngineMode.rust
         ? EngineAdaptiveLabels.summary(
@@ -196,8 +210,8 @@ class _MonitorPageState extends State<MonitorPage> with WidgetsBindingObserver {
             (item) => item.status.value == CameraPlaybackStatus.reconnecting,
           )
           .length,
-      openingConnections: coordinator.openingConnections,
-      queuedOpens: coordinator.queuedOpens,
+      openingConnections: _controller.openingConnections,
+      queuedOpens: _controller.queuedOpens,
       renderer: !kIsWeb && RtspLiveTuning.softwareVideo(Platform.environment)
           ? 'software'
           : null,
@@ -998,7 +1012,8 @@ class _MonitorPageState extends State<MonitorPage> with WidgetsBindingObserver {
                     '${store.activeLayout.name} · cache ${store.config.bufferMs} · ${store.config.resourceMode}',
                     style: const TextStyle(color: Colors.white70, fontSize: 12),
                   ),
-                  if (_controller.isRustActive && _adaptiveConfigured)
+                  if (_controller.isRustActive &&
+                      (_adaptiveConfigured || _recovery != null))
                     _diagnosticAdaptive(),
                   const Divider(color: Color(0xFF344153)),
                   for (var index = 0; index < slots.length; index++)
@@ -1034,8 +1049,7 @@ class _MonitorPageState extends State<MonitorPage> with WidgetsBindingObserver {
                 ),
                 TextButton(
                   key: const ValueKey('monitor-adaptive-toggle'),
-                  onPressed: () =>
-                      _controller.setAdaptiveEnabled(!diag.adaptiveEnabled),
+                  onPressed: () => _setAdaptiveEnabled(!diag.adaptiveEnabled),
                   child: Text(diag.adaptiveEnabled ? 'Desligar' : 'Ativar'),
                 ),
               ],
@@ -1133,6 +1147,14 @@ class _MonitorPageState extends State<MonitorPage> with WidgetsBindingObserver {
           ],
         ),
       );
+
+  void _setAdaptiveEnabled(bool enabled) {
+    _controller.setAdaptiveEnabled(enabled);
+    final recovery = _recovery;
+    if (recovery != null) {
+      unawaited(recovery.requestAdaptive(enabled));
+    }
+  }
 
   void _syncBackgroundSessions() {
     _controller.updateFocus(_focusedCameraId);
@@ -1476,7 +1498,7 @@ class _MonitorPageState extends State<MonitorPage> with WidgetsBindingObserver {
                   _syncDiagnosticRefresh();
                   _revealControls();
                 } else if (value == 'adaptive') {
-                  _controller.setAdaptiveEnabled(!_controller.adaptiveEnabled);
+                  _setAdaptiveEnabled(!_controller.adaptiveEnabled);
                 } else if (value == 'fullscreen') {
                   unawaited(_toggleWindowFullscreen());
                 } else if (value == 'hide') {
@@ -1515,7 +1537,8 @@ class _MonitorPageState extends State<MonitorPage> with WidgetsBindingObserver {
                           : 'Diagnósticos das câmeras',
                     ),
                   ),
-                if (_controller.isRustActive && _adaptiveConfigured)
+                if (_controller.isRustActive &&
+                    (_adaptiveConfigured || _recovery != null))
                   PopupMenuItem(
                     value: 'adaptive',
                     child: Text(

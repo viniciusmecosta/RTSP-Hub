@@ -1,5 +1,6 @@
 import 'package:flutter/foundation.dart';
 
+import '../../../shared/infrastructure/preferences/engine_recovery_preference.dart';
 import '../../monitor/application/diagnostics/session_metrics.dart';
 import '../../monitor/application/engine/bridge/engine_abi.dart';
 import '../../monitor/application/engine/engine_diagnostics.dart';
@@ -183,6 +184,7 @@ class LiveEngineDiagnosticsSource implements EngineDiagnosticsSource {
     EngineDiagnosticsFeed? feed,
     EngineFlags Function()? flags,
     MonitorEngineDiagnostics? Function()? lastEngine,
+    this._recovery,
   }) : _feed = feed ?? EngineDiagnosticsFeed.instance,
        _flags = flags ?? (() => EngineFlags.current),
        _lastEngine =
@@ -191,10 +193,19 @@ class LiveEngineDiagnosticsSource implements EngineDiagnosticsSource {
   final EngineDiagnosticsFeed _feed;
   final EngineFlags Function() _flags;
   final MonitorEngineDiagnostics? Function() _lastEngine;
+  final EngineRecovery? _recovery;
 
   @override
   Future<EngineDiagnosticsSnapshot> read() async {
-    final flags = _flags();
+    final baseFlags = _flags();
+    final recovery = _recovery ?? EngineRecovery.instance;
+    final adaptiveOverride = recovery.adaptiveOverride.value;
+    final flags =
+        adaptiveOverride != null &&
+            !recovery.appliedAtLaunch &&
+            baseFlags.engine == EngineMode.rust
+        ? baseFlags.copyWith(adaptive: adaptiveOverride)
+        : baseFlags;
     final (sample, live) = await _feed.read();
     final engine = sample?.engine ?? _lastEngine();
     final MetricValue<EngineMode> effective = engine != null

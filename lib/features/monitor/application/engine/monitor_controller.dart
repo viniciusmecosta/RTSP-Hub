@@ -306,6 +306,7 @@ final class MonitorController {
   final _slotsByCamera = <String, List<int>>{};
   int _nextSourceId = 1;
   int _pageRevision = 0;
+  int _pendingOpens = 0;
 
   ValueListenable<MonitorEngineDiagnostics> get diagnostics => _diagnostics;
   EngineMode get requestedMode => _flags.engine;
@@ -321,6 +322,27 @@ final class MonitorController {
       adaptiveEnabled ? _adaptiveState.suggestedPageSize : null;
   bool get defersThumbnails =>
       adaptiveStep.index >= EngineAdaptiveStep.deferAndSpace.index;
+  int get openingConnections =>
+      isRustActive ? _pendingOpens : _connections.openingConnections;
+  int get queuedOpens {
+    if (!isRustActive) return _connections.queuedOpens;
+    var count = 0;
+    for (final record in _sourcesById.values) {
+      final view = record.lastView;
+      if (view == null || view.ready || view.retryAtMs != null) continue;
+      if (view.status != EngineSessionStatus.connecting &&
+          view.status != EngineSessionStatus.reconnecting) {
+        continue;
+      }
+      final key = (view.session, view.generation);
+      final attempt = _attempts[key];
+      final opening = attempt != null && !attempt.closed && !attempt.closeSent;
+      final closing = _closingAttempts.containsKey(key);
+      if (!opening && !closing) count++;
+    }
+    return count;
+  }
+
   Map<String, RtspSession> get sessions => Map.unmodifiable(_sessions);
   RtspSession? sessionFor(String cameraId) => _sessions[cameraId];
   ShadowMonitor? get shadowMonitor => _shadowMonitors?.monitorOf(_connections);
@@ -520,6 +542,7 @@ final class MonitorController {
     _attempts.clear();
     _closingAttempts.clear();
     _seenOps.clear();
+    _pendingOpens = 0;
     _migratingCameras.clear();
     for (final attempt in attempts.values) {
       attempt.closed = true;
@@ -1380,6 +1403,7 @@ final class MonitorController {
       return;
     }
     if (_sourcesById[attempt.source]?.lastBackground ?? false) return;
+    _rustEngines[attempt.cameraId]?.recordObservedMetrics(attempt, metrics);
     final sample = attempt.recordDropMetrics(
       nowMs: _clock(),
       decodeDrops: metrics.decodeDrops,
@@ -1403,6 +1427,7 @@ final class MonitorController {
 
   void _handlePublishState(int epoch, PublishStateEffect state) {
     if (_disposed || _fallenBack || epoch != _epoch) return;
+    _pendingOpens = state.pendingOpens;
     var diagChanged = false;
     if (_recovery != state.recovery) {
       _recovery = state.recovery;
@@ -1515,6 +1540,7 @@ final class MonitorController {
     _attempts.clear();
     _closingAttempts.clear();
     _seenOps.clear();
+    _pendingOpens = 0;
     _latestGenerationBySession.clear();
     for (final record in _sourcesById.values) {
       record.lastView = null;
@@ -2744,6 +2770,9 @@ final class _RustSessionEngine extends MonitorEngine {
         generation != _generation) {
       return;
     }
+    if (sample != null && attempt != null) {
+      recordObservedMetrics(attempt, sample);
+    }
     MetricValue<int> dimension(int? value) => !live
         ? const MetricUnknown()
         : value == null || value <= 0
@@ -2769,6 +2798,23 @@ final class _RustSessionEngine extends MonitorEngine {
     _background = background;
     if (_legacy case final legacy?) return legacy.setBackground(background);
     return Future.value();
+  }
+
+  void recordObservedMetrics(_RustAttempt attempt, PlaybackMetrics metrics) {
+    if (_disposed || !identical(_attempt, attempt)) return;
+    if (metrics.decoder case MetricKnown<String>(:final value)) {
+      final trimmed = value.trim();
+      if (trimmed.isNotEmpty) _hardwareDecoder = trimmed;
+    }
+    final decode = metrics.decodeDrops;
+    final render = metrics.renderDrops;
+    if (decode is MetricKnown<int> || render is MetricKnown<int>) {
+      final decodeValue = decode is MetricKnown<int> ? decode.value : 0;
+      final renderValue = render is MetricKnown<int> ? render.value : 0;
+      if (decodeValue >= 0 && renderValue >= 0) {
+        _droppedFrames = decodeValue + renderValue;
+      }
+    }
   }
 
   @override

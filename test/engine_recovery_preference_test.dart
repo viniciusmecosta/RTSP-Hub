@@ -42,10 +42,77 @@ void main() {
   });
 
   test('corrupt or foreign content reads as disabled', () async {
-    for (final content in ['', '{', '[]', '{"legacy_engine":"yes"}', 'null']) {
+    for (final content in [
+      '',
+      '{',
+      '[]',
+      '{"legacy_engine":"yes"}',
+      '{"adaptive_enabled":"yes"}',
+      'null',
+    ]) {
       file().writeAsStringSync(content);
-      expect(await preference.read(), isFalse, reason: content);
+      final loaded = await preference.readAll();
+      expect(loaded.legacyEngine, isFalse, reason: content);
+      expect(loaded.adaptiveEnabled, isNull, reason: content);
     }
+  });
+
+  test('old json without adaptive key keeps default adaptive true', () async {
+    file().writeAsStringSync(jsonEncode({'legacy_engine': true}));
+    final recovery = await EngineRecovery.load(preference: preference);
+    expect(recovery.appliedAtLaunch, isTrue);
+    expect(recovery.adaptiveAtLaunch, isNull);
+    expect(recovery.adaptiveOverride.value, isNull);
+    expect(const EngineFlags().adaptive, isTrue);
+    expect(const EngineFlags().copyWith(adaptive: false).adaptive, isFalse);
+  });
+
+  test('adaptive preference persists alongside legacy flag', () async {
+    expect(await preference.writeAdaptive(false), isTrue);
+    expect(jsonDecode(file().readAsStringSync()), {
+      'legacy_engine': false,
+      'adaptive_enabled': false,
+    });
+    expect(await preference.write(true), isTrue);
+    expect(jsonDecode(file().readAsStringSync()), {
+      'legacy_engine': true,
+      'adaptive_enabled': false,
+    });
+    expect(await preference.writeAdaptive(null), isTrue);
+    expect(jsonDecode(file().readAsStringSync()), {'legacy_engine': true});
+  });
+
+  test(
+    'concurrent writes across instances serialize without temp leftovers',
+    () async {
+      final other = EngineRecoveryPreference(directory: directory);
+      final results = await Future.wait([
+        preference.write(true),
+        other.writeAdaptive(false),
+      ]);
+      expect(results, everyElement(isTrue));
+      expect(jsonDecode(file().readAsStringSync()), {
+        'legacy_engine': true,
+        'adaptive_enabled': false,
+      });
+      final leftovers = directory
+          .listSync()
+          .where((entry) => entry.path.endsWith('.tmp'))
+          .toList();
+      expect(leftovers, isEmpty);
+    },
+  );
+
+  test('failed rename removes unique temp file and returns false', () async {
+    final targetDir = await file().create(recursive: false);
+    await targetDir.delete();
+    await Directory(file().path).create();
+    expect(await preference.write(true), isFalse);
+    final leftovers = directory
+        .listSync()
+        .where((entry) => entry.path.endsWith('.tmp'))
+        .toList();
+    expect(leftovers, isEmpty);
   });
 
   test('unwritable location reports failure and keeps the request', () async {
@@ -103,6 +170,7 @@ void main() {
         appliedAtLaunch: true,
       );
       await preference.write(true);
+      await preference.writeAdaptive(false);
       await store.saveMonitorProfile(name: 'Casa');
       final exports = [
         store.exportMonitorProfiles(),
@@ -114,10 +182,12 @@ void main() {
       ];
       for (final text in exports) {
         expect(text, isNot(contains('legacy_engine')));
+        expect(text, isNot(contains('adaptive_enabled')));
         expect(text, isNot(contains('engine_recovery')));
         expect(text, isNot(contains('emergency')));
       }
       expect(store.config.toJson().keys, isNot(contains('legacyEngine')));
+      expect(store.config.toJson().keys, isNot(contains('adaptiveEnabled')));
     });
 
     test('importing an old backup keeps the stored preference', () async {
@@ -139,11 +209,16 @@ void main() {
       EngineRecovery.instance = recovery;
       final decoded = jsonDecode(await store.exportBackup()) as Map;
       decoded['legacy_engine'] = true;
+      decoded['adaptive_enabled'] = false;
       (decoded['configuration'] as Map)['legacy_engine'] = true;
+      (decoded['configuration'] as Map)['adaptive_enabled'] = false;
       (decoded['configuration']['settings'] as Map)['legacy_engine'] = true;
+      (decoded['configuration']['settings'] as Map)['adaptive_enabled'] = false;
       expect(await store.importConfiguration(jsonEncode(decoded)), isTrue);
       expect(recovery.requested.value, isFalse);
+      expect(recovery.adaptiveOverride.value, isNull);
       expect(await preference.read(), isFalse);
+      expect(await preference.readAdaptive(), isNull);
       expect(file().existsSync(), isFalse);
     });
 

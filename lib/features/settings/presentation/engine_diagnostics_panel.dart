@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../../shared/infrastructure/preferences/engine_recovery_preference.dart';
 import '../../monitor/application/diagnostics/session_metrics.dart';
 import '../../monitor/application/engine/bridge/engine_abi.dart';
 import '../../monitor/application/engine/engine_flags.dart';
@@ -11,12 +12,14 @@ import '../application/engine_diagnostics_source.dart';
 class EngineDiagnosticsPanel extends StatefulWidget {
   const EngineDiagnosticsPanel({
     this.source,
+    this.recovery,
     this.refreshInterval = const Duration(seconds: 2),
     this.operatingSystem,
     super.key,
   });
 
   final EngineDiagnosticsSource? source;
+  final EngineRecovery? recovery;
   final Duration refreshInterval;
   final String? operatingSystem;
 
@@ -40,7 +43,9 @@ class _EngineDiagnosticsPanelState extends State<EngineDiagnosticsPanel> {
       children: [
         if (_expanded)
           EngineDiagnosticsBody(
-            source: widget.source ?? LiveEngineDiagnosticsSource(),
+            source:
+                widget.source ??
+                LiveEngineDiagnosticsSource(recovery: widget.recovery),
             refreshInterval: widget.refreshInterval,
             operatingSystem: widget.operatingSystem,
           ),
@@ -266,7 +271,7 @@ abstract final class EngineDiagnosticsRows {
               ? 'só o quadro mais recente'
               : 'fila padrão',
         ),
-        EngineDiagnosticsRow('Adaptação automática', _enabled(flags.adaptive)),
+        EngineDiagnosticsRow('Adaptação automática', _adaptiveStatus(snapshot)),
       ]),
     ];
   }
@@ -290,6 +295,24 @@ abstract final class EngineDiagnosticsRows {
   };
 
   static String _enabled(bool value) => value ? 'ativo' : 'desativado';
+
+  static String _adaptiveStatus(EngineDiagnosticsSnapshot snapshot) {
+    final effective = snapshot.effectiveMode;
+    if (effective is! MetricKnown<EngineMode>) {
+      return snapshot.flags.adaptive ? unavailable : _enabled(false);
+    }
+    if (effective.value != EngineMode.rust) return _enabled(false);
+    if (!snapshot.live && !snapshot.flags.adaptive) return _enabled(false);
+    final engine = snapshot.sample.engine;
+    if (engine != null) return _enabled(engine.adaptiveEnabled);
+    final adaptation = snapshot.sample.adaptation;
+    if (adaptation is MetricKnown<String> &&
+        (adaptation.value == 'Desligada pelo operador' ||
+            adaptation.value == 'Desativada')) {
+      return _enabled(false);
+    }
+    return _enabled(snapshot.flags.adaptive);
+  }
 
   static String _text(MetricValue<String> value) => switch (value) {
     MetricKnown<String>(:final value) => value,

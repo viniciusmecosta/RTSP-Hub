@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -8,7 +10,10 @@ import 'package:rtsp_hub/features/monitor/application/engine/bridge/engine_abi.d
 import 'package:rtsp_hub/features/monitor/application/engine/engine_diagnostics.dart';
 import 'package:rtsp_hub/features/monitor/application/engine/engine_flags.dart';
 import 'package:rtsp_hub/features/settings/application/engine_diagnostics_source.dart';
+import 'package:rtsp_hub/features/settings/presentation/engine_adaptive_tile.dart';
 import 'package:rtsp_hub/features/settings/presentation/engine_diagnostics_panel.dart';
+import 'package:rtsp_hub/features/settings/presentation/engine_recovery_tile.dart';
+import 'package:rtsp_hub/features/settings/presentation/engine_settings_section.dart';
 import 'package:rtsp_hub/features/settings/presentation/settings_page.dart';
 import 'package:rtsp_hub/shared/infrastructure/preferences/engine_recovery_preference.dart';
 
@@ -19,17 +24,52 @@ class _MemoryPreference extends EngineRecoveryPreference {
   _MemoryPreference({this.stored = false});
 
   bool stored;
+  bool? adaptiveStored;
   bool failWrites = false;
   int writes = 0;
+  int adaptiveWrites = 0;
+  Completer<bool>? writeGate;
+  Completer<bool>? adaptiveWriteGate;
+
+  @override
+  Future<LocalEnginePreferences> readAll() async => LocalEnginePreferences(
+    legacyEngine: stored,
+    adaptiveEnabled: adaptiveStored,
+  );
 
   @override
   Future<bool> read() async => stored;
 
   @override
+  Future<bool?> readAdaptive() async => adaptiveStored;
+
+  @override
   Future<bool> write(bool legacyEngine) async {
+    final gate = writeGate;
+    if (gate != null) {
+      writes++;
+      final result = await gate.future;
+      if (result) stored = legacyEngine;
+      return result;
+    }
     if (failWrites) return false;
     writes++;
     stored = legacyEngine;
+    return true;
+  }
+
+  @override
+  Future<bool> writeAdaptive(bool? enabled) async {
+    final gate = adaptiveWriteGate;
+    if (gate != null) {
+      adaptiveWrites++;
+      final result = await gate.future;
+      if (result) adaptiveStored = enabled;
+      return result;
+    }
+    if (failWrites) return false;
+    adaptiveWrites++;
+    adaptiveStored = enabled;
     return true;
   }
 }
@@ -503,6 +543,187 @@ void main() {
     expect(valueOf(legacy, 'Teto de aberturas'), 'desativado');
     expect(valueOf(legacy, 'Textura por célula'), 'ajustada pela plataforma');
     expect(valueOf(legacy, 'Motor efetivo'), 'Legado');
+    expect(valueOf(legacy, 'Adaptação automática'), 'desativado');
+
+    final fallback = EngineDiagnosticsRows.from(
+      EngineDiagnosticsSnapshot(
+        requestedMode: EngineMode.rust,
+        effectiveMode: const MetricKnown(EngineMode.legacy),
+        fallbackReason: EngineFallbackReason.libraryMissing,
+        flags: const EngineFlags(adaptive: true),
+        live: true,
+        sample: const MonitorMetricsSample(),
+      ),
+      operatingSystem: 'linux',
+    );
+    expect(valueOf(fallback, 'Adaptação automática'), 'desativado');
+
+    final disabledByOperator = EngineDiagnosticsRows.from(
+      EngineDiagnosticsSnapshot(
+        requestedMode: EngineMode.rust,
+        effectiveMode: const MetricKnown(EngineMode.rust),
+        fallbackReason: null,
+        flags: const EngineFlags(adaptive: true),
+        live: true,
+        sample: MonitorMetricsSample.aggregate(
+          engine: const MonitorEngineDiagnostics(
+            requestedMode: EngineMode.rust,
+            effectiveMode: EngineMode.rust,
+            adaptiveEnabled: false,
+          ),
+          hardwareDecoders: const [],
+          nominalFps: const [],
+          droppedFrames: const [],
+          sessions: 1,
+          reconnecting: 0,
+          adaptation: 'Desligada pelo operador',
+        ),
+      ),
+      operatingSystem: 'linux',
+    );
+    expect(valueOf(disabledByOperator, 'Adaptação automática'), 'desativado');
+
+    final unknownMode = EngineDiagnosticsRows.from(
+      _FakeSource.emptySnapshot(flags: const EngineFlags(adaptive: true)),
+      operatingSystem: 'linux',
+    );
+    expect(valueOf(unknownMode, 'Adaptação automática'), 'indisponível');
+
+    final closedAfterDisable = EngineDiagnosticsRows.from(
+      EngineDiagnosticsSnapshot(
+        requestedMode: EngineMode.rust,
+        effectiveMode: const MetricKnown(EngineMode.rust),
+        fallbackReason: null,
+        flags: const EngineFlags(adaptive: false),
+        live: false,
+        sample: MonitorMetricsSample.aggregate(
+          engine: const MonitorEngineDiagnostics(
+            requestedMode: EngineMode.rust,
+            effectiveMode: EngineMode.rust,
+            adaptiveEnabled: true,
+          ),
+          hardwareDecoders: const [],
+          nominalFps: const [],
+          droppedFrames: const [],
+          sessions: 1,
+          reconnecting: 0,
+        ),
+      ),
+      operatingSystem: 'linux',
+    );
+    expect(valueOf(closedAfterDisable, 'Adaptação automática'), 'desativado');
+  });
+
+  testWidgets(
+    'adaptive switch persists, handles D-pad and locks while saving',
+    (tester) async {
+      final store = await _store(true);
+      addTearDown(store.dispose);
+      final source = _FakeSource();
+      await tester.pumpWidget(_page(store, source: source, recovery: recovery));
+      await tester.pump();
+      final tile = find.byType(EngineAdaptiveTile);
+      await _scrollTo(tester, tile);
+      final adaptiveSwitch = find.descendant(
+        of: tile,
+        matching: find.byType(Switch),
+      );
+      expect(tester.widget<Switch>(adaptiveSwitch).value, isTrue);
+
+      final gate = Completer<bool>();
+      preference.adaptiveWriteGate = gate;
+      Focus.of(
+        tester.element(
+          find.descendant(
+            of: tile,
+            matching: find.text('Adaptação automática'),
+          ),
+        ),
+      ).requestFocus();
+      await tester.pump();
+      await tester.sendKeyEvent(LogicalKeyboardKey.select);
+      await tester.pump();
+      expect(preference.adaptiveWrites, 1);
+      expect(tester.widget<Switch>(adaptiveSwitch).onChanged, isNull);
+      await tester.tap(adaptiveSwitch);
+      await tester.pump();
+      expect(preference.adaptiveWrites, 1);
+      gate.complete(true);
+      await tester.pumpAndSettle();
+      preference.adaptiveWriteGate = null;
+      expect(preference.adaptiveStored, isFalse);
+      expect(recovery.adaptiveOverride.value, isFalse);
+      expect(tester.widget<Switch>(adaptiveSwitch).value, isFalse);
+      expect(tester.widget<Switch>(adaptiveSwitch).onChanged, isNotNull);
+    },
+  );
+
+  testWidgets('adaptive switch is disabled in emergency legacy mode', (
+    tester,
+  ) async {
+    final store = await _store(true);
+    addTearDown(store.dispose);
+    final emergency = EngineRecovery(
+      preference: _MemoryPreference(stored: true),
+      appliedAtLaunch: true,
+    );
+    await tester.pumpWidget(
+      AppScope(
+        store: store,
+        child: MaterialApp(
+          home: Scaffold(
+            body: EngineSettingsSection(
+              advanced: true,
+              diagnostics: _FakeSource(),
+              recovery: emergency,
+              flags: EngineFlags.emergencyLegacy,
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    final adaptiveSwitch = find.descendant(
+      of: find.byType(EngineAdaptiveTile),
+      matching: find.byType(Switch),
+    );
+    expect(tester.widget<Switch>(adaptiveSwitch).value, isFalse);
+    expect(tester.widget<Switch>(adaptiveSwitch).onChanged, isNull);
+    expect(
+      find.textContaining('Indisponível no modo legado de emergência'),
+      findsOneWidget,
+    );
+  });
+
+  testWidgets('recovery switch blocks concurrent taps while saving', (
+    tester,
+  ) async {
+    final store = await _store(false);
+    addTearDown(store.dispose);
+    final gate = Completer<bool>();
+    preference.writeGate = gate;
+    await tester.pumpWidget(
+      _page(store, source: _FakeSource(), recovery: recovery),
+    );
+    await tester.pump();
+    final tile = find.byType(EngineRecoveryTile);
+    await _scrollTo(tester, tile);
+    final recoverySwitch = find.descendant(
+      of: tile,
+      matching: find.byType(Switch),
+    );
+    await tester.tap(recoverySwitch);
+    await tester.pump();
+    expect(preference.writes, 1);
+    expect(tester.widget<Switch>(recoverySwitch).onChanged, isNull);
+    await tester.tap(recoverySwitch);
+    await tester.pump();
+    expect(preference.writes, 1);
+    gate.complete(true);
+    await tester.pumpAndSettle();
+    preference.writeGate = null;
+    expect(recovery.requested.value, isTrue);
+    expect(tester.widget<Switch>(recoverySwitch).onChanged, isNotNull);
   });
 
   group('live source', () {

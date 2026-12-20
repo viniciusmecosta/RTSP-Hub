@@ -24,6 +24,8 @@ Future<void> main(List<String> arguments) async {
   final recovery = await EngineRecovery.load();
   if (recovery.appliedAtLaunch) {
     EngineFlags.current = EngineFlags.emergencyLegacy;
+  } else if (recovery.adaptiveAtLaunch case final adaptive?) {
+    EngineFlags.current = EngineFlags.current.copyWith(adaptive: adaptive);
   }
   final desktop =
       !kIsWeb && (Platform.isWindows || Platform.isLinux || Platform.isMacOS);
