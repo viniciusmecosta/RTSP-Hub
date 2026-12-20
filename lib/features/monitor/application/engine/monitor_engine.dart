@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:io' show Platform;
 import 'dart:math';
 import 'dart:ui' show Size;
 
@@ -12,6 +11,7 @@ import '../../domain/rtsp_playback_health.dart';
 import '../../domain/rtsp_render_size.dart';
 import '../diagnostics/session_metrics.dart';
 import '../rtsp_connection_coordinator.dart';
+import 'engine_flags.dart';
 import 'playback_adapter.dart';
 
 enum CameraPlaybackStatus {
@@ -361,7 +361,7 @@ class LegacyMonitorEngine extends MonitorEngine {
     }
   }
 
-  static final bool _sizedTextures = !kIsWeb && Platform.isLinux;
+  static final bool _sizedTextures = EngineFlags.current.sizesTextures;
 
   @override
   void updateRenderBox(Size physicalSize) {

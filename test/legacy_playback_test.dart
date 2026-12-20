@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:io' show Platform;
 
 import 'package:fake_async/fake_async.dart';
 import 'package:flutter/foundation.dart';
@@ -12,6 +11,7 @@ import 'package:rtsp_hub/app/data/app_configuration.dart';
 import 'package:rtsp_hub/app/state/app_store.dart';
 import 'package:rtsp_hub/features/camera_catalog/domain/camera_device.dart';
 import 'package:rtsp_hub/features/monitor/application/diagnostics/session_metrics.dart';
+import 'package:rtsp_hub/features/monitor/application/engine/engine_flags.dart';
 import 'package:rtsp_hub/features/monitor/application/engine/legacy_player_factory.dart';
 import 'package:rtsp_hub/features/monitor/application/rtsp_connection_coordinator.dart';
 import 'package:rtsp_hub/features/monitor/application/rtsp_session.dart';
@@ -20,6 +20,8 @@ import 'package:rtsp_hub/features/monitor/presentation/widgets/monitor_camera_ti
 
 import 'global_connection_backup_test.dart'
     show MemoryCredentials, MemoryRepository;
+
+final _sizedTextures = EngineFlags.current.sizesTextures;
 
 class _NonNativeBackend extends Fake implements PlatformPlayer {}
 
@@ -334,7 +336,7 @@ void main() {
         'surface',
         'open true leases=0',
         'audio no',
-        if (Platform.isLinux) 'size 320x180',
+        if (_sizedTextures) 'size 320x180',
         'budget nonref',
       ]);
       await session.start();
@@ -347,7 +349,7 @@ void main() {
       expect(session.player, isNull);
       expect(session.status.value, CameraPlaybackStatus.paused);
       await session.disposeSession();
-      expect(factory.effects.skip(Platform.isLinux ? 6 : 5), [
+      expect(factory.effects.skip(_sizedTextures ? 6 : 5), [
         'budget default',
         'stop',
         'dispose',
@@ -359,7 +361,7 @@ void main() {
         'playing',
         'frame_signal',
         'ready',
-        if (Platform.isLinux) 'texture',
+        if (_sizedTextures) 'texture',
         'ended',
       ]);
     },
@@ -380,7 +382,7 @@ void main() {
       await Future<void>.delayed(Duration.zero);
       expect(factory.sizeEffects, ['size 320x180', 'size nullxnull']);
     },
-    skip: !Platform.isLinux,
+    skip: !_sizedTextures,
   );
 
   test('a failed resize leaves metrics unchanged and permits retry', () async {
@@ -420,7 +422,7 @@ void main() {
     await Future<void>.delayed(Duration.zero);
     expect(factory.sizeEffects, ['size 320x180', 'size 320x180']);
     expect(textures, [(320, 180, 'requested')]);
-  }, skip: !Platform.isLinux);
+  }, skip: !_sizedTextures);
 
   test(
     'serializes resize calls and retains only the latest pending box',
@@ -440,7 +442,7 @@ void main() {
       await Future<void>.delayed(Duration.zero);
       expect(factory.sizeEffects, ['size 320x180', 'size 640x360']);
     },
-    skip: !Platform.isLinux,
+    skip: !_sizedTextures,
   );
 
   test(
@@ -472,7 +474,7 @@ void main() {
       expect(phases, isNot(contains('texture')));
       expect(phases.last, 'ended');
     },
-    skip: !Platform.isLinux,
+    skip: !_sizedTextures,
   );
 
   test(
@@ -500,8 +502,94 @@ void main() {
         'size nullxnull',
       ]);
     },
-    skip: !Platform.isLinux,
+    skip: !_sizedTextures,
   );
+
+  group('cell textures', skip: !_sizedTextures, () {
+    Future<(_Factory, RtspSession)> started(int width, int height) async {
+      final factory = _Factory();
+      final session = factory.session();
+      addTearDown(session.disposeSession);
+      factory.player.changeDimensions(width, height);
+      factory.controller.signal.complete();
+      await session.start();
+      return (factory, session);
+    }
+
+    Future<void> settle() => Future<void>.delayed(Duration.zero);
+
+    void expectUndistorted(_Factory factory, int width, int height) {
+      for (final effect in factory.sizeEffects) {
+        final match = RegExp(r'^size (\d+)x(\d+)$').firstMatch(effect);
+        if (match == null) continue;
+        final w = int.parse(match[1]!);
+        final h = int.parse(match[2]!);
+        expect(w.isEven && h.isEven, isTrue, reason: effect);
+        expect(w <= width && h <= height, isTrue, reason: effect);
+        expect(w / h, closeTo(width / height, 0.01), reason: effect);
+      }
+    }
+
+    for (final ratio in [1.0, 2.0]) {
+      test('a 2x2 cell at device ratio $ratio shrinks 1080p', () async {
+        final (factory, session) = await started(1920, 1080);
+        session.updateRenderBox(const Size(480, 270) * ratio);
+        await settle();
+        final side = (480 * ratio).toInt();
+        expect(factory.sizeEffects, ['size ${side}x${side * 9 ~/ 16}']);
+        expectUndistorted(factory, 1920, 1080);
+      });
+    }
+
+    test('4K and vertical streams keep their aspect ratio', () async {
+      final (uhd, uhdSession) = await started(3840, 2160);
+      uhdSession.updateRenderBox(const Size(960, 540));
+      await settle();
+      expect(uhd.sizeEffects, ['size 960x540']);
+      expectUndistorted(uhd, 3840, 2160);
+      final (vertical, verticalSession) = await started(1080, 1920);
+      verticalSession.updateRenderBox(const Size(480, 270));
+      await settle();
+      expect(vertical.sizeEffects, ['size 480x854']);
+      expectUndistorted(vertical, 1080, 1920);
+    });
+
+    test('HD and SD switches restore the original texture', () async {
+      final (factory, session) = await started(1920, 1080);
+      session.updateRenderBox(const Size(960, 540));
+      await settle();
+      factory.player.changeDimensions(640, 360);
+      await settle();
+      factory.player.changeDimensions(1920, 1080);
+      await settle();
+      session.updateRenderBox(const Size(1920, 1080));
+      await settle();
+      expect(factory.sizeEffects, [
+        'size 960x540',
+        'size nullxnull',
+        'size 960x540',
+        'size nullxnull',
+      ]);
+      expectUndistorted(factory, 1920, 1080);
+    });
+
+    test('rapid resizing applies only the settled cell', () async {
+      final (factory, session) = await started(1920, 1080);
+      final resize = Completer<void>();
+      factory.controller.resizeResult = resize.future;
+      session.updateRenderBox(const Size(320, 180));
+      for (var width = 340.0; width <= 700; width += 40) {
+        session.updateRenderBox(Size(width, width * 9 / 16));
+      }
+      session.updateRenderBox(const Size(960, 540));
+      expect(factory.sizeEffects, ['size 320x180']);
+      factory.controller.resizeResult = null;
+      resize.complete();
+      await settle();
+      expect(factory.sizeEffects, ['size 320x180', 'size 960x540']);
+      expectUndistorted(factory, 1920, 1080);
+    });
+  });
 
   test(
     'pause invalidates a late frame without applying pending effects',
@@ -748,7 +836,7 @@ void main() {
     final surfaces = videos.evaluate().toList();
     expect(surfaces, hasLength(4));
     final gridSizes = factories.first.sizeEffects.toList();
-    if (Platform.isLinux) {
+    if (_sizedTextures) {
       expect(
         gridSizes,
         hasLength(1),
@@ -763,7 +851,7 @@ void main() {
     await tester.pump(const Duration(milliseconds: 400));
     expect(find.byType(Video), findsOneWidget);
     expect(videos.evaluate(), orderedEquals(surfaces));
-    if (Platform.isLinux) {
+    if (_sizedTextures) {
       expect(factories.first.sizeEffects.last, 'size nullxnull');
     }
     await tester.binding.handlePopRoute();
@@ -772,7 +860,7 @@ void main() {
     expect(find.byType(Video), findsNWidgets(4));
     expect(videos.evaluate(), orderedEquals(surfaces));
     expect(focus.hasPrimaryFocus, isTrue);
-    if (Platform.isLinux) {
+    if (_sizedTextures) {
       expect(factories.first.sizeEffects.last, gridSizes.single);
     }
     expect(factories, hasLength(4));
