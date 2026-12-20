@@ -1,12 +1,21 @@
 #![forbid(unsafe_code)]
 
 mod clock;
+mod engine;
 mod error;
 mod ids;
 mod policy;
+mod scheduler;
+mod session;
 mod version;
 
 pub use clock::{Clock, Millis};
+pub use engine::{
+    Batch, DEFAULT_FIRST_FRAME_TIMEOUT, DEFAULT_OPEN_TIMEOUT, ENGINE_VERSION, Effect, EffectError,
+    EffectOutcome, Engine, EngineConfig, EngineError, EngineState, EngineStats, FrameInfo, Input,
+    Layout, LayoutSettings, MAX_EVENTS, MAX_SLOTS, OpenCommand, OpenOptions, Sample, SlotSpec,
+    StepOutput, Target,
+};
 pub use error::CoreError;
 pub use ids::{Generation, SessionId};
 pub use policy::{
@@ -17,4 +26,6 @@ pub use policy::{
     hwdec_override, page_size, properties, software_video, upgrades_focused_stream,
     use_main_stream,
 };
+pub use scheduler::HEALTH_INTERVAL;
+pub use session::{FailureCause, OpId, SessionStatus, SessionView, SourceId};
 pub use version::{ABI_VERSION, AbiVersion};
