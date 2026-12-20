@@ -412,3 +412,46 @@ fn budget_change_superseded_by_failure_in_the_same_batch_is_discarded() {
         "{fx:?}"
     );
 }
+
+#[test]
+fn published_state_keeps_every_referenced_slot_then_stuck_sessions() {
+    let mut h = Harness::standard();
+    let revision = strand_until_recovery(&mut h);
+    h.advance_to(h.now + 20_000);
+    let stuck: Vec<SessionId> = h
+        .state()
+        .sessions
+        .iter()
+        .filter(|view| view.failure == Some(FailureCause::CloseTimeout))
+        .map(|view| view.session)
+        .collect();
+    assert!(stuck.len() >= MAX_STUCK);
+    let full: Vec<u64> = (10_000..10_000 + MAX_PUBLISHED as u64).collect();
+    h.send(h.now + 180, vec![layout(revision + 1, &full, None)]);
+    assert!(h.engine.stats().sessions > MAX_PUBLISHED);
+    let state = h.engine.state();
+    assert_eq!(state.sessions.len(), MAX_PUBLISHED);
+    assert!(state.recovery);
+    let shown: BTreeSet<u64> = state.sessions.iter().map(|v| v.source.get()).collect();
+    assert_eq!(shown, full.iter().copied().collect());
+    assert!(state.sessions.is_sorted_by_key(|view| view.session));
+
+    let partial = &full[..200];
+    h.send(h.now + 180, vec![layout(revision + 2, partial, None)]);
+    let state = h.engine.state();
+    assert_eq!(state.sessions.len(), MAX_PUBLISHED);
+    let referenced = state
+        .sessions
+        .iter()
+        .filter(|v| partial.contains(&v.source.get()))
+        .count();
+    assert_eq!(referenced, partial.len());
+    let kept: Vec<SessionId> = state
+        .sessions
+        .iter()
+        .filter(|v| !partial.contains(&v.source.get()))
+        .map(|v| v.session)
+        .collect();
+    assert_eq!(kept, stuck[..MAX_PUBLISHED - partial.len()]);
+    assert!(state.sessions.is_sorted_by_key(|view| view.session));
+}

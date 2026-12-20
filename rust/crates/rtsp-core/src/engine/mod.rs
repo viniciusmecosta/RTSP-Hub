@@ -7,8 +7,8 @@ pub use error::EngineError;
 pub use types::{
     Batch, DEFAULT_CLOSE_TIMEOUT, DEFAULT_FIRST_FRAME_TIMEOUT, DEFAULT_OPEN_TIMEOUT,
     ENGINE_VERSION, Effect, EffectError, EffectOutcome, EngineConfig, EngineState, EngineStats,
-    FrameInfo, Input, Layout, LayoutSettings, MAX_EVENTS, MAX_SLOTS, MAX_STUCK, OpenCommand,
-    OpenOptions, Sample, SlotSpec, StepOutput, Target,
+    FrameInfo, Input, Layout, LayoutSettings, MAX_EVENTS, MAX_PUBLISHED, MAX_SLOTS, MAX_STUCK,
+    OpenCommand, OpenOptions, Sample, SlotSpec, StepOutput, Target,
 };
 
 use crate::clock::Millis;
@@ -47,6 +47,25 @@ impl Pass {
         match self {
             Self::BeforeEvents => deadline < now,
             Self::AfterEvents => deadline <= now,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Prominence {
+    Referenced,
+    Stuck,
+    Retiring,
+}
+
+impl Prominence {
+    fn of(session: &Session) -> Self {
+        if session.intent.referenced {
+            Self::Referenced
+        } else if matches!(session.phase, Phase::Stuck { .. }) {
+            Self::Stuck
+        } else {
+            Self::Retiring
         }
     }
 }
@@ -152,9 +171,14 @@ impl Engine {
     }
 
     pub fn state(&self) -> EngineState {
-        let sessions = self
-            .sessions
-            .values()
+        let mut published: Vec<&Session> = self.sessions.values().collect();
+        if published.len() > MAX_PUBLISHED {
+            published.sort_by_key(|session| (Prominence::of(session), session.id));
+            published.truncate(MAX_PUBLISHED);
+            published.sort_by_key(|session| session.id);
+        }
+        let sessions = published
+            .into_iter()
             .map(|session| session.view(self.desired(session), self.active))
             .collect();
         EngineState {

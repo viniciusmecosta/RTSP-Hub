@@ -9,6 +9,7 @@ use crate::session::{OpId, SessionView, SourceId};
 pub const ENGINE_VERSION: u32 = 1;
 pub const MAX_EVENTS: usize = 64;
 pub const MAX_SLOTS: usize = 256;
+pub const MAX_PUBLISHED: usize = MAX_SLOTS;
 pub const DEFAULT_FIRST_FRAME_TIMEOUT: Millis = Millis::new(8_000);
 pub const DEFAULT_OPEN_TIMEOUT: Millis = Millis::new(8_000);
 pub const DEFAULT_CLOSE_TIMEOUT: Millis = Millis::new(10_000);
