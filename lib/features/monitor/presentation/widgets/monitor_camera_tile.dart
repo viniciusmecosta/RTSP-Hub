@@ -17,6 +17,8 @@ class MonitorCameraTile extends StatelessWidget {
     this.onChoose,
     this.onClone,
     this.onSwitchChannel,
+    this.slotIndex,
+    this.onRenderBoxChanged,
     this.autofocus = false,
     this.fitMode = 'smart',
     this.labelMode = 'name',
@@ -34,6 +36,8 @@ class MonitorCameraTile extends StatelessWidget {
   final VoidCallback? onChoose;
   final VoidCallback? onClone;
   final ValueChanged<String>? onSwitchChannel;
+  final int? slotIndex;
+  final ValueChanged<Size>? onRenderBoxChanged;
   final VoidCallback? onRetry;
   final bool autofocus;
   final String fitMode;
@@ -121,6 +125,8 @@ class MonitorCameraTile extends StatelessWidget {
   }
 
   Widget _content(BuildContext context) {
+    final current = session;
+    final controller = current?.videoController;
     return ColoredBox(
       color: const Color(0xFF111821),
       child: Stack(
@@ -139,20 +145,13 @@ class MonitorCameraTile extends StatelessWidget {
               child: Stack(
                 fit: StackFit.expand,
                 children: [
-                  if (session?.videoController != null)
-                    LayoutBuilder(
-                      builder: (context, constraints) {
-                        final ratio = MediaQuery.devicePixelRatioOf(context);
-                        final cell = Size(
-                          constraints.maxWidth * ratio,
-                          constraints.maxHeight * ratio,
-                        );
-                        final current = session!;
-                        WidgetsBinding.instance.addPostFrameCallback(
-                          (_) => current.updateRenderBox(cell),
-                        );
-                        return _buildVideoSurface(current.videoController!);
-                      },
+                  if (controller != null)
+                    _VideoLayout(
+                      session: current!,
+                      controller: controller,
+                      slotIndex: slotIndex,
+                      onRenderBoxChanged: onRenderBoxChanged,
+                      child: _buildVideoSurface(controller),
                     )
                   else if (camera == null)
                     const Center(
@@ -284,9 +283,9 @@ class MonitorCameraTile extends StatelessWidget {
                                 size: 18,
                                 color: channel.id == camera!.activeChannel?.id
                                     ? Theme.of(context).colorScheme.primary
-                                    : Theme.of(
-                                        context,
-                                      ).colorScheme.onSurfaceVariant,
+                                    : Theme.of(context)
+                                          .colorScheme
+                                          .onSurfaceVariant,
                               ),
                               const SizedBox(width: 8),
                               Expanded(
@@ -305,6 +304,80 @@ class MonitorCameraTile extends StatelessWidget {
             ),
         ],
       ),
+    );
+  }
+}
+
+class _VideoLayout extends StatefulWidget {
+  const _VideoLayout({
+    required this.session,
+    required this.controller,
+    this.slotIndex,
+    this.onRenderBoxChanged,
+    required this.child,
+  });
+
+  final RtspSession session;
+  final VideoController controller;
+  final int? slotIndex;
+  final ValueChanged<Size>? onRenderBoxChanged;
+  final Widget child;
+
+  @override
+  State<_VideoLayout> createState() => _VideoLayoutState();
+}
+
+class _VideoLayoutState extends State<_VideoLayout> {
+  ({
+    RtspSession session,
+    VideoController controller,
+    int generation,
+    int? slotIndex,
+    Size size,
+  })?
+  _lastLayout;
+  int _layoutRevision = 0;
+
+  @override
+  Widget build(BuildContext context) {
+    final ratio = MediaQuery.devicePixelRatioOf(context);
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final size = constraints.biggest * ratio;
+        final session = widget.session;
+        final controller = widget.controller;
+        final generation = session.generation;
+        final slotIndex = widget.slotIndex;
+        final layout = (
+          session: session,
+          controller: controller,
+          generation: generation,
+          slotIndex: slotIndex,
+          size: size,
+        );
+        if (layout != _lastLayout) {
+          _lastLayout = layout;
+          final revision = ++_layoutRevision;
+          if (size.isFinite && !size.isEmpty) {
+            WidgetsBinding.instance.addPostFrameCallback((_) {
+              if (mounted &&
+                  revision == _layoutRevision &&
+                  identical(widget.session, session) &&
+                  session.generation == generation &&
+                  widget.slotIndex == slotIndex &&
+                  identical(session.videoController, controller)) {
+                final onRenderBoxChanged = widget.onRenderBoxChanged;
+                if (onRenderBoxChanged != null) {
+                  onRenderBoxChanged(size);
+                } else {
+                  session.updateRenderBox(size);
+                }
+              }
+            });
+          }
+        }
+        return widget.child;
+      },
     );
   }
 }

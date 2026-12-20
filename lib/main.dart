@@ -7,8 +7,10 @@ import 'package:path_provider/path_provider.dart';
 import 'package:window_manager/window_manager.dart';
 
 import 'app/app.dart';
+import 'features/monitor/application/engine/engine_flags.dart';
 import 'shared/design_system/app_logo.dart';
 import 'shared/design_system/app_theme.dart';
+import 'shared/infrastructure/preferences/engine_recovery_preference.dart';
 import 'shared/infrastructure/single_instance/single_instance_guard.dart';
 import 'shared/platform/linux_startup_service.dart';
 import 'shared/platform/device_environment.dart';
@@ -19,6 +21,12 @@ export 'app/app.dart' show MyApp, RtspHubApp, RtspViewApp;
 
 Future<void> main(List<String> arguments) async {
   WidgetsFlutterBinding.ensureInitialized();
+  final recovery = await EngineRecovery.load();
+  if (recovery.appliedAtLaunch) {
+    EngineFlags.current = EngineFlags.emergencyLegacy;
+  } else if (recovery.adaptiveAtLaunch case final adaptive?) {
+    EngineFlags.current = EngineFlags.current.copyWith(adaptive: adaptive);
+  }
   final desktop =
       !kIsWeb && (Platform.isWindows || Platform.isLinux || Platform.isMacOS);
   SingleInstanceGuard? guard;

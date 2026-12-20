@@ -1,5 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:media_kit/media_kit.dart';
+import 'package:media_kit_video/media_kit_video.dart';
 import 'package:rtsp_hub/features/monitor/presentation/camera_loading_view.dart';
 import 'package:rtsp_hub/shared/design_system/app_theme.dart';
 import 'package:rtsp_hub/features/camera_catalog/domain/camera_device.dart';
@@ -172,6 +174,129 @@ void main() {
       expect((lighter + 0.05) / (darker + 0.05), greaterThanOrEqualTo(3));
       expect(tester.takeException(), isNull);
     });
+  }
+
+  testWidgets(
+    'encaminha resize para onRenderBoxChanged quando fornecido e preserva updateRenderBox sem callback',
+    (tester) async {
+      const camera = CameraDevice(
+        id: 'cam-resize',
+        name: 'Entrada',
+        host: '192.0.2.20',
+        mainPath: '/main',
+      );
+      final controller = _FakeVideoController();
+      final session = _ResizeTrackingSession(
+        camera: camera,
+        controller: controller,
+      );
+      addTearDown(() async {
+        await session.disposeSession();
+        controller.dispose();
+      });
+      final reported = <Size>[];
+
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: SizedBox(
+              width: 320,
+              height: 180,
+              child: MonitorCameraTile(
+                camera: camera,
+                session: session,
+                slotIndex: 2,
+                onRenderBoxChanged: reported.add,
+                onTap: _noop,
+                onRetry: null,
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      expect(reported, [const Size(320, 180)]);
+      expect(session.boxes, isEmpty);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: SizedBox(
+              width: 480,
+              height: 270,
+              child: MonitorCameraTile(
+                camera: camera,
+                session: session,
+                onTap: _noop,
+                onRetry: null,
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      expect(session.boxes, [const Size(480, 270)]);
+    },
+  );
+}
+
+class _FakePlayerStream extends Fake implements PlayerStream {
+  @override
+  Stream<bool> get playing => const Stream.empty();
+  @override
+  Stream<int?> get width => const Stream.empty();
+  @override
+  Stream<int?> get height => const Stream.empty();
+  @override
+  Stream<List<String>> get subtitle => const Stream.empty();
+}
+
+class _FakePlayer extends Fake implements Player {
+  @override
+  PlatformPlayer? platform;
+  @override
+  final PlayerStream stream = _FakePlayerStream();
+  @override
+  final PlayerState state = const PlayerState();
+}
+
+class _FakeVideoController extends Fake implements VideoController {
+  @override
+  final Player player = _FakePlayer();
+  @override
+  final ValueNotifier<PlatformVideoController?> notifier = ValueNotifier(null);
+  @override
+  final ValueNotifier<Rect?> rect = ValueNotifier(
+    const Rect.fromLTWH(0, 0, 1280, 720),
+  );
+
+  void dispose() {
+    notifier.dispose();
+    rect.dispose();
+  }
+}
+
+class _ResizeTrackingSession extends RtspSession {
+  _ResizeTrackingSession({required super.camera, required this.controller})
+    : super(
+        password: null,
+        defaultPort: 554,
+        bufferMs: 300,
+        useMainStream: false,
+      );
+
+  final VideoController controller;
+  final List<Size> boxes = [];
+
+  @override
+  VideoController? get videoController => controller;
+
+  @override
+  void updateRenderBox(Size physicalSize) {
+    boxes.add(physicalSize);
   }
 }
 

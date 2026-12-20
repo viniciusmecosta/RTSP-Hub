@@ -464,7 +464,7 @@ class _NetworkCameraDiscoveryState extends State<NetworkCameraDiscovery>
     await WidgetsBinding.instance.endOfFrame;
     if (!mounted || _cancel) {
       session.removeListener(_refreshProbe);
-      await session.disposeSession();
+      await session.disposeProbe();
       if (identical(_probe, session)) _probe = null;
       return null;
     }
@@ -479,7 +479,7 @@ class _NetworkCameraDiscoveryState extends State<NetworkCameraDiscovery>
       );
     }
     session.removeListener(_refreshProbe);
-    await session.disposeSession();
+    await session.disposeProbe();
     if (identical(_probe, session)) {
       _probe = null;
       if (mounted) setState(() {});

@@ -6,6 +6,12 @@ if [[ "$(uname -s)" != "Linux" || "$(uname -m)" != "x86_64" ]]; then
   exit 1
 fi
 
+rtsp_ffi="${RTSP_FFI-ON}"
+case "$rtsp_ffi" in
+  ON|OFF) ;;
+  *) printf '%s\n' 'RTSP_FFI deve ser ON ou OFF.' >&2; exit 1 ;;
+esac
+
 if ! pkg-config --exists gtk+-3.0 mpv epoxy libsecret-1; then
   printf '%s\n' 'Instale os pacotes de desenvolvimento GTK, mpv, epoxy e libsecret para compilar o aplicativo Linux.' >&2
   exit 1
@@ -18,8 +24,17 @@ fi
 if [[ -n "${RELEASE_BUILD_NUMBER:-}" ]]; then
   build_args+=(--build-number "$RELEASE_BUILD_NUMBER")
 fi
-flutter build linux "${build_args[@]}"
+RTSP_FFI="$rtsp_ffi" flutter build linux "${build_args[@]}"
 bundle="$PWD/build/linux/x64/release/bundle"
+ffi_library="$bundle/lib/librtsp_ffi.so"
+if [[ "$rtsp_ffi" == ON && ! -f "$ffi_library" ]]; then
+  printf '%s\n' 'A biblioteca do núcleo Rust não foi incluída no build Linux.' >&2
+  exit 1
+fi
+if [[ "$rtsp_ffi" == OFF && ( -e "$ffi_library" || -L "$ffi_library" ) ]]; then
+  printf '%s\n' 'O build Linux ainda contém a biblioteca do núcleo Rust com RTSP_FFI=OFF.' >&2
+  exit 1
+fi
 python3 "$PWD/tool/release_version.py" --linux-bundle "$bundle"
 mpv_plugin="$bundle/lib/libmedia_kit_video_plugin.so"
 if [[ ! -f "$mpv_plugin" ]]; then

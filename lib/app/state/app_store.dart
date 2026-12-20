@@ -1,8 +1,12 @@
 import 'dart:async';
 import 'dart:math';
+
 import '../../features/camera_catalog/data/camera_snapshot_store.dart';
+
 import 'package:material_ui/material_ui.dart';
+
 import '../../features/monitor/domain/monitor_paging_policy.dart';
+
 import 'package:flutter/foundation.dart';
 import 'package:uuid/uuid.dart';
 
@@ -18,6 +22,7 @@ import '../../shared/infrastructure/storage/config_repository.dart';
 import '../data/app_backup_service.dart';
 import '../data/app_configuration.dart';
 import '../data/export_privacy.dart';
+
 import 'dart:convert';
 
 class AppStore extends ChangeNotifier {
@@ -38,6 +43,8 @@ class AppStore extends ChangeNotifier {
   final AppBackupService _backupService;
   final Map<String, String> _passwords = {};
   final Set<String> _missingPasswords = {};
+  final Map<String, int> _cameraCredentialRevisions = {};
+  int _globalCredentialRevision = 0;
   final ValueNotifier<ThemeMode> themeModeListenable = ValueNotifier(
     ThemeMode.system,
   );
@@ -50,6 +57,11 @@ class AppStore extends ChangeNotifier {
   List<CameraDevice> get cameras => _config.cameras;
   bool get loading => _loading;
   String? get message => _message;
+  int get globalCredentialRevision => _globalCredentialRevision;
+  int cameraCredentialRevision(String cameraId) =>
+      _cameraCredentialRevisions[cameraId] ?? 0;
+  int credentialRevisionFor(String cameraId) =>
+      cameraCredentialRevision(cameraId) + _globalCredentialRevision;
   ThemeMode get themeMode => switch (_config.themeMode) {
     'light' => ThemeMode.light,
     'dark' => ThemeMode.dark,
@@ -93,6 +105,7 @@ class AppStore extends ChangeNotifier {
     notifyListeners();
     try {
       _config = await _repository.load();
+      _globalCredentialRevision++;
       themeModeListenable.value = themeMode;
       final validIds = _config.cameras.map((camera) => camera.id).toSet();
       final slots = _config.slotCameraIds
@@ -214,8 +227,7 @@ class AppStore extends ChangeNotifier {
           camera.effectivePort(_config.defaultPort) == parsedPort &&
           resolveCamera(camera).mainPath == _normalizePath(path),
     )) {
-      _message =
-          'Já existe uma câmera cadastrada com o mesmo endereço, porta e caminho.';
+      _message = 'Já existe uma câmera cadastrada com o mesmo endereço, porta e caminho.';
       notifyListeners();
       return false;
     }
@@ -298,6 +310,7 @@ class AppStore extends ChangeNotifier {
       }
       if (!await _commit(
         _config.copyWith(cameras: cameras, slotCameraIds: slots),
+        onCommitted: () => _bumpCameraCredentialRevision(camera.id),
       )) {
         {
           if (previousPassword == null) {
@@ -463,6 +476,7 @@ class AppStore extends ChangeNotifier {
         .toList();
     if (!await _commit(
       _config.copyWith(cameras: cameras, slotCameraIds: slots),
+      onCommitted: () => _bumpCameraCredentialRevision(id),
     )) {
       return;
     }
@@ -475,8 +489,7 @@ class AppStore extends ChangeNotifier {
           ? null
           : 'Câmera removida, mas não foi possível apagar a miniatura antiga.';
     } on Object {
-      _message =
-          'Câmera removida. Não foi possível apagar uma credencial antiga do cofre.';
+      _message = 'Câmera removida. Não foi possível apagar uma credencial antiga do cofre.';
     }
     notifyListeners();
   }
@@ -553,8 +566,7 @@ class AppStore extends ChangeNotifier {
       }
       return password;
     } on Object {
-      _message =
-          'O cofre está indisponível. Desbloqueie o armazenamento seguro e tente novamente.';
+      _message = 'O cofre está indisponível. Desbloqueie o armazenamento seguro e tente novamente.';
       notifyListeners();
       return null;
     }
@@ -628,14 +640,16 @@ class AppStore extends ChangeNotifier {
           defaultPath: _normalizePath(mainPath),
           defaultSubPath: _normalizePath(subPath),
         ),
+        onCommitted: () {
+          _passwords.remove(_networkDiscoveryCredentialId);
+          if (password.isNotEmpty) {
+            _passwords[_networkDiscoveryCredentialId] = password;
+          }
+          _globalCredentialRevision++;
+        },
       )) {
         throw StateError('configuration write failed');
       }
-      _passwords.remove(_networkDiscoveryCredentialId);
-      if (password.isNotEmpty) {
-        _passwords[_networkDiscoveryCredentialId] = password;
-      }
-      notifyListeners();
       return true;
     } on Object {
       try {
@@ -645,13 +659,11 @@ class AppStore extends ChangeNotifier {
           await _credentials.write(_networkDiscoveryCredentialId, previous);
         }
       } on Object {
-        _message =
-            'O cofre ficou indisponível. Confira as credenciais globais antes de conectar.';
+        _message = 'O cofre ficou indisponível. Confira as credenciais globais antes de conectar.';
         notifyListeners();
         return false;
       }
-      _message =
-          'Não foi possível salvar a conexão global. Os valores anteriores foram mantidos.';
+      _message = 'Não foi possível salvar a conexão global. Os valores anteriores foram mantidos.';
       notifyListeners();
       return false;
     }
@@ -1102,7 +1114,10 @@ class AppStore extends ChangeNotifier {
         _message = msg;
         notifyListeners();
       },
-      notify: notifyListeners,
+      notify: () {
+        _globalCredentialRevision++;
+        notifyListeners();
+      },
     );
   }
 
@@ -1111,7 +1126,15 @@ class AppStore extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<bool> _commit(AppConfiguration config) async {
+  void _bumpCameraCredentialRevision(String cameraId) {
+    _cameraCredentialRevisions[cameraId] =
+        (_cameraCredentialRevisions[cameraId] ?? 0) + 1;
+  }
+
+  Future<bool> _commit(
+    AppConfiguration config, {
+    VoidCallback? onCommitted,
+  }) async {
     try {
       if (config.layoutId == 'GRID_ALL') {
         config = config.copyWith(
@@ -1122,6 +1145,7 @@ class AppStore extends ChangeNotifier {
       _config = config;
       themeModeListenable.value = themeMode;
       _message = null;
+      onCommitted?.call();
       notifyListeners();
       return true;
     } on Object {

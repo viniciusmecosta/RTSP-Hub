@@ -17,14 +17,27 @@ import 'global_connection_page.dart';
 import 'credential_export_dialog.dart';
 import 'transfer_export_dialog.dart';
 import 'transfer_import_dialog.dart';
+import 'engine_settings_section.dart';
+import '../application/engine_diagnostics_source.dart';
+import '../../monitor/application/engine/engine_flags.dart';
+import '../../../shared/infrastructure/preferences/engine_recovery_preference.dart';
 import '../domain/performance_preset.dart';
 import '../../monitor/domain/rtsp_buffer_policy.dart';
 import '../../../shared/platform/device_environment.dart';
 
 class SettingsPage extends StatefulWidget {
-  const SettingsPage({this.onImported, super.key});
+  const SettingsPage({
+    this.onImported,
+    this.engineDiagnostics,
+    this.engineRecovery,
+    this.engineFlags,
+    super.key,
+  });
 
   final VoidCallback? onImported;
+  final EngineDiagnosticsSource? engineDiagnostics;
+  final EngineRecovery? engineRecovery;
+  final EngineFlags? engineFlags;
 
   @override
   State<SettingsPage> createState() => _SettingsPageState();
@@ -434,6 +447,12 @@ class _SettingsPageState extends State<SettingsPage> {
             ),
           ],
           const SizedBox(height: 16),
+          EngineSettingsSection(
+            advanced: !store.config.simpleMode,
+            diagnostics: widget.engineDiagnostics,
+            recovery: widget.engineRecovery,
+            flags: widget.engineFlags,
+          ),
           Card(
             child: Padding(
               padding: const EdgeInsets.all(18),

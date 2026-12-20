@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io' show Platform;
 import 'dart:math';
 import 'dart:ui' as ui;
 
@@ -11,24 +12,34 @@ import '../../../app/state/app_store.dart';
 import '../../../features/camera_catalog/domain/camera_device.dart';
 import '../../camera_catalog/presentation/camera_picker.dart';
 import '../../../features/layouts/domain/layout_preset.dart';
+import '../../settings/application/engine_diagnostics_source.dart';
+import '../application/diagnostics/session_metrics.dart';
+import '../application/engine/bridge/engine_bridge.dart';
+import '../application/engine/bridge/engine_envelope.dart';
+import '../application/engine/engine_diagnostics.dart';
+import '../application/engine/engine_flags.dart';
+import '../application/engine/legacy_player_factory.dart';
+import '../application/engine/monitor_controller.dart';
+import '../application/engine/shadow_monitor.dart';
 import '../application/rtsp_session.dart';
 import '../application/rtsp_connection_coordinator.dart';
+import '../domain/rtsp_live_tuning.dart';
 import '../domain/stream_selection_policy.dart';
 import '../domain/monitor_paging_policy.dart';
+import '../../../shared/infrastructure/preferences/engine_recovery_preference.dart';
 import '../../../shared/platform/device_environment.dart';
 import 'widgets/monitor_camera_tile.dart';
 import 'widgets/monitor_camera_viewport.dart';
 
-typedef MonitorSessionFactory =
-    RtspSession Function({
-      required CameraDevice camera,
-      required String? password,
-      required int defaultPort,
-      required int bufferMs,
-      required bool useMainStream,
-      required RtspConnectionCoordinator connectionCoordinator,
-      required int connectionPriority,
-    });
+typedef MonitorSessionFactory = RtspSession Function({
+  required CameraDevice camera,
+  required String? password,
+  required int defaultPort,
+  required int bufferMs,
+  required bool useMainStream,
+  required RtspConnectionCoordinator connectionCoordinator,
+  required int connectionPriority,
+});
 
 class MonitorPage extends StatefulWidget {
   const MonitorPage({
@@ -37,6 +48,15 @@ class MonitorPage extends StatefulWidget {
     this.onOpenLayouts,
     this.sessionFactory = RtspSession.new,
     this.now = DateTime.now,
+    this.metricsFactory = SessionMetrics.fromEnvironment,
+    this.engineFlags,
+    this.bridgeFactory,
+    this.playerFactory = const LegacyPlayerFactory(),
+    this.engineClock,
+    this.fallbackLatch,
+    this.shadowMonitors,
+    this.onDiagnostics,
+    this.engineRecovery,
     super.key,
   });
 
@@ -45,15 +65,35 @@ class MonitorPage extends StatefulWidget {
   final VoidCallback? onOpenLayouts;
   final MonitorSessionFactory sessionFactory;
   final DateTime Function() now;
+  final SessionMetrics Function() metricsFactory;
+  final EngineFlags? engineFlags;
+  final EngineBridgeBuilder? bridgeFactory;
+  final LegacyPlayerFactory playerFactory;
+  final EngineClock? engineClock;
+  final EngineFallbackLatch? fallbackLatch;
+  final ShadowMonitors? shadowMonitors;
+  final ValueChanged<MonitorEngineDiagnostics>? onDiagnostics;
+  final EngineRecovery? engineRecovery;
 
   @override
   State<MonitorPage> createState() => _MonitorPageState();
 }
 
 class _MonitorPageState extends State<MonitorPage> with WidgetsBindingObserver {
-  final Map<String, RtspSession> _sessions = {};
+  static const _thumbnailDelay = Duration(milliseconds: 600);
   final Set<String> _snapshotAttempts = {};
-  final _connections = RtspConnectionCoordinator();
+  late final bool _deferThumbnails;
+  late final bool _adaptiveConfigured;
+  late final EngineRecovery? _recovery;
+  bool _adaptiveDeferThumbnails = false;
+  final Map<String, (RtspSession, VoidCallback)> _thumbnailWatchers = {};
+  final Map<String, RtspSession> _readyThumbnails = {};
+  final Set<String> _capturedThumbnails = {};
+  Timer? _thumbnailTimer;
+  int _thumbnailGeneration = 0;
+  bool _capturingThumbnail = false;
+  late final SessionMetrics _metrics;
+  late final MonitorController _controller;
   final _toolbarFocus = FocusNode(
     debugLabel: 'Monitor toolbar',
     skipTraversal: true,
@@ -69,20 +109,148 @@ class _MonitorPageState extends State<MonitorPage> with WidgetsBindingObserver {
   bool get _showControls => _controlsVisible.value;
   bool _showDiagnostics = false;
   String? _focusedCameraId;
-  int _generation = 0;
   bool _restoreMonitorPage = true;
   String? _lastLayoutId;
   bool _appActive = true;
   bool _refreshingDiagnostics = false;
-  Future<void> _pendingTeardown = Future.value();
+  bool _inDependencies = false;
+  Object? _feedToken;
 
   @override
   void initState() {
     super.initState();
+    _metrics = widget.metricsFactory();
+    final customFactory = !identical(widget.sessionFactory, RtspSession.new);
+    final flags =
+        widget.engineFlags ??
+        (customFactory
+            ? EngineFlags(
+                texture: EngineFlags.current.texture,
+                windowsQueue: EngineFlags.current.windowsQueue,
+                engine: EngineMode.legacy,
+                adaptive: EngineFlags.current.adaptive,
+                openCap: EngineFlags.current.openCap,
+                deferThumbnails: EngineFlags.current.deferThumbnails,
+              )
+            : null);
+    final recovery =
+        widget.engineRecovery ??
+        (widget.engineFlags == null ? EngineRecovery.instance : null);
+    _recovery = recovery;
+    final adaptiveOverride = recovery?.adaptiveOverride.value;
+    final baseFlags = flags ?? EngineFlags.current;
+    final effectiveFlags =
+        adaptiveOverride != null &&
+            !(recovery?.appliedAtLaunch ?? false) &&
+            baseFlags.engine == EngineMode.rust
+        ? baseFlags.copyWith(adaptive: adaptiveOverride)
+        : baseFlags;
+    _deferThumbnails = effectiveFlags.deferThumbnails;
+    _adaptiveConfigured = effectiveFlags.adaptive;
+    _controller = MonitorController(
+      flags: effectiveFlags,
+      bridgeFactory: widget.bridgeFactory,
+      clock: widget.engineClock,
+      fallbackLatch: widget.fallbackLatch,
+      playerFactory: widget.playerFactory,
+      shadowMonitors: widget.shadowMonitors,
+      legacySessionBuilder: customFactory
+          ? ({
+              required camera,
+              required password,
+              required defaultPort,
+              required bufferMs,
+              required useMainStream,
+              required connectionCoordinator,
+              required connectionPriority,
+              shadowMonitors,
+              shadowLayout,
+            }) => widget.sessionFactory(
+              camera: camera,
+              password: password,
+              defaultPort: defaultPort,
+              bufferMs: bufferMs,
+              useMainStream: useMainStream,
+              connectionCoordinator: connectionCoordinator,
+              connectionPriority: connectionPriority,
+            )
+          : null,
+      metricsTrackFactory: _metrics.track,
+      onSessionsChanged: _onSessionsChanged,
+      onDiagnosticsChanged: widget.onDiagnostics,
+    );
+    _feedToken = EngineDiagnosticsFeed.instance.attach(
+      peek: _metricsSample,
+      refresh: _controller.refreshDiagnostics,
+    );
+    _controller.diagnostics.addListener(_onControllerDiagnostics);
     WidgetsBinding.instance.addObserver(this);
     _lastInteraction = widget.now();
     _controlsVisible.addListener(_syncSystemUiMode);
     _syncSystemUiMode();
+  }
+
+  MonitorMetricsSample _metricsSample() {
+    final sessions = _controller.sessions.values.toList();
+    final diagnostics = _controller.diagnostics.value;
+    final adaptation = diagnostics.effectiveMode == EngineMode.rust
+        ? EngineAdaptiveLabels.summary(
+            diagnostics,
+            configured: _adaptiveConfigured,
+          )
+        : null;
+    return MonitorMetricsSample.aggregate(
+      engine: diagnostics,
+      hardwareDecoders: [for (final item in sessions) item.hardwareDecoder],
+      nominalFps: [for (final item in sessions) item.currentFramesPerSecond],
+      droppedFrames: [for (final item in sessions) item.droppedFrames],
+      sessions: sessions.length,
+      reconnecting: sessions
+          .where(
+            (item) => item.status.value == CameraPlaybackStatus.reconnecting,
+          )
+          .length,
+      openingConnections: _controller.openingConnections,
+      queuedOpens: _controller.queuedOpens,
+      renderer: !kIsWeb && RtspLiveTuning.softwareVideo(Platform.environment)
+          ? 'software'
+          : null,
+      adaptation: adaptation,
+    );
+  }
+
+  void _onControllerDiagnostics() {
+    if (!mounted) return;
+    final defers = _controller.diagnostics.value.defersThumbnails;
+    if (defers != _adaptiveDeferThumbnails) {
+      _adaptiveDeferThumbnails = defers;
+      if (defers) {
+        _cancelThumbnails();
+      } else {
+        _bindPendingSnapshots();
+      }
+    }
+    if (!_inDependencies) setState(() {});
+  }
+
+  void _onSessionsChanged() {
+    if (!mounted) return;
+    _bindPendingSnapshots();
+    if (!_inDependencies) setState(() {});
+  }
+
+  void _bindPendingSnapshots() {
+    if (!mounted) return;
+    final store = AppScope.of(context);
+    final cameraById = {for (final camera in store.cameras) camera.id: camera};
+    if (_deferThumbnails) {
+      _watchThumbnails(cameraById);
+      return;
+    }
+    for (final entry in _controller.sessions.entries) {
+      final camera = cameraById[entry.key];
+      if (camera != null) _captureFirstSnapshot(camera, entry.value);
+    }
   }
 
   void _syncSystemUiMode() {
@@ -115,12 +283,10 @@ class _MonitorPageState extends State<MonitorPage> with WidgetsBindingObserver {
         state == AppLifecycleState.detached) {
       if (!_appActive) return;
       _appActive = false;
-      ++_generation;
       _diagnosticTimer?.cancel();
       _controlsTimer?.cancel();
-      final sessions = _sessions.values.toList();
-      _sessions.clear();
-      unawaited(_releaseSessions(sessions));
+      _controller.setLifecycleActive(false);
+      _cancelThumbnails();
       if (mounted) setState(() {});
     }
   }
@@ -128,13 +294,20 @@ class _MonitorPageState extends State<MonitorPage> with WidgetsBindingObserver {
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    _syncSessions();
+    _inDependencies = true;
+    try {
+      unawaited(_syncSessions());
+    } finally {
+      _inDependencies = false;
+    }
   }
 
   @override
   void dispose() {
+    if (_feedToken case final token?) {
+      EngineDiagnosticsFeed.instance.detach(token);
+    }
     WidgetsBinding.instance.removeObserver(this);
-    ++_generation;
     _controlsTimer?.cancel();
     _diagnosticTimer?.cancel();
     _controlsVisible.removeListener(_syncSystemUiMode);
@@ -143,32 +316,24 @@ class _MonitorPageState extends State<MonitorPage> with WidgetsBindingObserver {
             defaultTargetPlatform == TargetPlatform.iOS)) {
       unawaited(SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge));
     }
+    _cancelThumbnails();
+    for (final id in _thumbnailWatchers.keys.toList()) {
+      _unwatchThumbnail(id);
+    }
+    _readyThumbnails.clear();
     _diagnosticTick.dispose();
     _controlsVisible.dispose();
     _toolbarFocus.dispose();
-    unawaited(_releaseSessions(_sessions.values.toList()));
-    _sessions.clear();
-    _connections.dispose();
+    _controller.diagnostics.removeListener(_onControllerDiagnostics);
+    unawaited(_controller.dispose());
+    _metrics.dispose();
     super.dispose();
   }
 
   Future<void> _syncSessions() async {
-    if (!_appActive || !mounted) return;
-    final generation = ++_generation;
-    await _pendingTeardown;
-    if (!_appActive || !mounted || generation != _generation) return;
+    if (!mounted) return;
     final store = AppScope.of(context);
     final television = DeviceEnvironmentScope.of(context).isTelevision;
-    _connections.configure(
-      maxConcurrent: television || store.config.resourceMode == 'light' ? 1 : 2,
-      spacing: Duration(
-        milliseconds: television
-            ? 400
-            : store.config.resourceMode == 'light'
-            ? 300
-            : 180,
-      ),
-    );
     final ids = store.config.slotCameraIds;
     final cameraById = {for (final camera in store.cameras) camera.id: camera};
     if (_restoreMonitorPage) {
@@ -193,92 +358,84 @@ class _MonitorPageState extends State<MonitorPage> with WidgetsBindingObserver {
     final start = _page * pageSize;
     final end = (start + pageSize).clamp(0, ids.length);
     final pageSlots = ids.sublist(start, end);
-    final visibleIds = pageSlots
-        .asMap()
-        .entries
-        .where(
-          (entry) =>
-              !store.config.simpleMode ||
-              _viewportSlots == null ||
-              _viewportSlots!.contains(start + entry.key),
-        )
-        .map((entry) => entry.value)
-        .whereType<String>()
-        .where(cameraById.containsKey)
-        .toSet();
     if (_focusedCameraId != null && !pageSlots.contains(_focusedCameraId)) {
       _focusedCameraId = null;
     }
-    _syncBackgroundSessions();
-    final staleSessions = <RtspSession>[];
-    for (final id in _sessions.keys.toList()) {
-      if (!visibleIds.contains(id)) {
-        final old = _sessions.remove(id);
-        if (old != null) staleSessions.add(old);
-      }
-    }
-    await _releaseSessions(staleSessions);
-    if (!mounted || generation != _generation) return;
+    if (!_appActive && !_controller.isRustActive) return;
+
+    final slots = <MonitorSlotIntent>[];
     for (var index = start; index < end; index++) {
       final id = ids[index];
       if (id == null) continue;
-      if (!visibleIds.contains(id)) continue;
       final camera = cameraById[id];
       if (camera == null) continue;
-      final secret = await store.passwordFor(camera);
-      if (!mounted || generation != _generation) return;
       final effectiveCamera = store.resolveCamera(camera);
-      final existing = _sessions[id];
-      final mainStream = StreamSelectionPolicy.useMainStream(
-        resourceMode: store.config.resourceMode,
-        defaultStreamMode: store.config.simpleMode
-            ? 'sub'
-            : store.config.defaultStreamMode,
-        focused: store.config.simpleMode && _focusedCameraId == id,
-        manualChoice: store.config.simpleMode ? null : _mainStreams,
-        hasSubStream: effectiveCamera.activeChannel?.sub != null,
-        upgradeFocusedStream: StreamSelectionPolicy.upgradesFocusedStream(
-          resourceMode: store.config.resourceMode,
-          desktop: _desktop,
+      final visible =
+          !store.config.simpleMode ||
+          _viewportSlots == null ||
+          _viewportSlots!.contains(index);
+      slots.add(
+        MonitorSlotIntent(
+          camera: effectiveCamera,
+          rawCamera: camera,
+          visible: visible,
+          hasSubStream: effectiveCamera.activeChannel?.sub != null,
+          revisionOverride: store.credentialRevisionFor(camera.id),
         ),
       );
-      if (existing != null &&
-          _sameCamera(existing.camera, effectiveCamera) &&
-          existing.password == secret &&
-          existing.defaultPort == store.config.defaultPort &&
-          existing.bufferMs == store.config.bufferMs &&
-          existing.useMainStream == mainStream) {
-        continue;
-      }
-      if (existing != null) {
-        _sessions.remove(id);
-        await _releaseSessions([existing]);
-        if (!mounted || generation != _generation || !_appActive) return;
-      }
-      final session = widget.sessionFactory(
-        camera: effectiveCamera,
-        password: secret,
-        defaultPort: store.config.defaultPort,
-        bufferMs: store.config.bufferMs,
-        useMainStream: mainStream,
-        connectionCoordinator: _connections,
-        connectionPriority: _focusedCameraId == id ? 10 : 0,
-      );
-      _sessions[id] = session;
-      unawaited(
-        session.setBackground(
-          _focusedCameraId != null && _focusedCameraId != id,
-        ),
-      );
-      _captureFirstSnapshot(camera, session);
-      setState(() {});
-      unawaited(session.start());
     }
-    if (mounted) setState(() {});
+
+    final intent = MonitorLayoutIntent(
+      slots: slots,
+      focusedCameraId: _focusedCameraId,
+      simpleMode: store.config.simpleMode,
+      resourceMode: store.config.resourceMode,
+      defaultStreamMode: store.config.defaultStreamMode,
+      manualMainStream: _mainStreams,
+      bufferMs: store.config.bufferMs,
+      defaultPort: store.config.defaultPort,
+      television: television,
+      desktop: _desktop,
+      liveTuning: _desktop || television,
+      active: _appActive,
+      resolveOpen: _resolveOpen,
+    );
+    await _controller.syncLayout(intent);
+    if (mounted) _bindPendingSnapshots();
+  }
+
+  Future<ResolvedCameraOpen> _resolveOpen(String cameraId) async {
+    if (!mounted) {
+      return const ResolvedCameraFailed(EngineEffectOutcome.rejected);
+    }
+    final currentStore = AppScope.of(context);
+    final raw = currentStore.cameras
+        .where((item) => item.id == cameraId)
+        .firstOrNull;
+    if (raw == null) {
+      return const ResolvedCameraFailed(EngineEffectOutcome.missingConfig);
+    }
+    final secret = await currentStore.passwordFor(raw);
+    if (!mounted) {
+      return const ResolvedCameraFailed(EngineEffectOutcome.rejected);
+    }
+    final latestStore = AppScope.of(context);
+    final latestRaw = latestStore.cameras
+        .where((item) => item.id == cameraId)
+        .firstOrNull;
+    if (latestRaw == null) {
+      return const ResolvedCameraFailed(EngineEffectOutcome.missingConfig);
+    }
+    return ResolvedCameraReady(
+      camera: latestStore.resolveCamera(latestRaw),
+      password: secret,
+      defaultPort: latestStore.config.defaultPort,
+    );
   }
 
   void _captureFirstSnapshot(CameraDevice camera, RtspSession session) {
-    if (camera.thumbnailCapturedAt != null ||
+    if (_adaptiveDeferThumbnails ||
+        camera.thumbnailCapturedAt != null ||
         !_snapshotAttempts.add(camera.id)) {
       return;
     }
@@ -286,20 +443,27 @@ class _MonitorPageState extends State<MonitorPage> with WidgetsBindingObserver {
     listener = () {
       if (!session.firstFrameRendered.value) return;
       session.firstFrameRendered.removeListener(listener);
+      if (_adaptiveDeferThumbnails) {
+        _snapshotAttempts.remove(camera.id);
+        return;
+      }
       unawaited(_saveSnapshot(camera.id, session));
     };
     session.firstFrameRendered.addListener(listener);
+    if (session.firstFrameRendered.value) listener();
   }
 
   Future<void> _saveSnapshot(String cameraId, RtspSession session) async {
     final store = AppScope.of(context);
     try {
       await Future<void>.delayed(const Duration(milliseconds: 600));
-      if (!mounted || _sessions[cameraId] != session) {
+      if (!mounted ||
+          _adaptiveDeferThumbnails ||
+          _controller.sessionFor(cameraId) != session) {
         _snapshotAttempts.remove(cameraId);
         return;
       }
-      final bytes = await session.player?.screenshot().timeout(
+      final bytes = await session.screenshot().timeout(
         const Duration(seconds: 3),
       );
       if (bytes == null || !mounted) {
@@ -307,57 +471,172 @@ class _MonitorPageState extends State<MonitorPage> with WidgetsBindingObserver {
         return;
       }
       final capturedAt = DateTime.now().toUtc();
-      final codec = await ui.instantiateImageCodec(
-        bytes,
-        targetWidth: 640,
-        allowUpscaling: false,
-      );
-      try {
-        final frame = await codec.getNextFrame();
-        try {
-          final data = await frame.image.toByteData(
-            format: ui.ImageByteFormat.png,
-          );
-          if (data == null) return;
-          await store.updateCameraSnapshot(
-            cameraId,
-            data.buffer.asUint8List(),
-            capturedAt: capturedAt,
-          );
-        } finally {
-          frame.image.dispose();
-        }
-      } finally {
-        codec.dispose();
-      }
+      final png = await _thumbnailPng(bytes);
+      if (png == null) return;
+      await store.updateCameraSnapshot(cameraId, png, capturedAt: capturedAt);
     } on Object {
       _snapshotAttempts.remove(cameraId);
     }
   }
 
-  Future<void> _releaseSessions(List<RtspSession> sessions) {
-    if (sessions.isEmpty) return _pendingTeardown;
-    final previous = _pendingTeardown;
-    final pending = () async {
-      await previous;
-      await Future.wait(sessions.map((session) => session.disposeSession()));
-    }();
-    _pendingTeardown = pending;
-    return pending;
+  Future<Uint8List?> _thumbnailPng(Uint8List bytes) async {
+    final codec = await ui.instantiateImageCodec(
+      bytes,
+      targetWidth: 640,
+      allowUpscaling: false,
+    );
+    try {
+      final frame = await codec.getNextFrame();
+      try {
+        final data = await frame.image.toByteData(
+          format: ui.ImageByteFormat.png,
+        );
+        return data?.buffer.asUint8List();
+      } finally {
+        frame.image.dispose();
+      }
+    } finally {
+      codec.dispose();
+    }
   }
 
-  bool _sameCamera(CameraDevice left, CameraDevice right) {
-    return left.id == right.id &&
-        left.name == right.name &&
-        left.host == right.host &&
-        left.port == right.port &&
-        left.username == right.username &&
-        left.mainPath == right.mainPath &&
-        left.subPath == right.subPath &&
-        left.selectedPath == right.selectedPath &&
-        left.selectedChannelId == right.selectedChannelId &&
-        listEquals(left.channels, right.channels) &&
-        left.useGlobalCredentials == right.useGlobalCredentials;
+  bool _wantsThumbnail(String id, CameraDevice? camera) =>
+      camera != null &&
+      camera.thumbnailCapturedAt == null &&
+      !_capturedThumbnails.contains(id);
+
+  void _watchThumbnails(Map<String, CameraDevice> cameraById) {
+    final sessions = _controller.sessions;
+    for (final entry in _thumbnailWatchers.entries.toList()) {
+      if (!identical(sessions[entry.key], entry.value.$1) ||
+          !_wantsThumbnail(entry.key, cameraById[entry.key])) {
+        _unwatchThumbnail(entry.key);
+      }
+    }
+    _readyThumbnails.removeWhere(
+      (id, session) => !identical(sessions[id], session),
+    );
+    for (final entry in sessions.entries) {
+      final id = entry.key;
+      if (!_wantsThumbnail(id, cameraById[id]) ||
+          _thumbnailWatchers.containsKey(id)) {
+        continue;
+      }
+      final session = entry.value;
+      void listener() {
+        if (session.firstFrameRendered.value) _queueThumbnail(id, session);
+      }
+
+      session.firstFrameRendered.addListener(listener);
+      _thumbnailWatchers[id] = (session, listener);
+      if (session.firstFrameRendered.value) _readyThumbnails[id] = session;
+    }
+    _settleThumbnails();
+  }
+
+  void _unwatchThumbnail(String id) {
+    final watcher = _thumbnailWatchers.remove(id);
+    if (watcher == null) return;
+    watcher.$1.firstFrameRendered.removeListener(watcher.$2);
+  }
+
+  void _queueThumbnail(String id, RtspSession session) {
+    if (!mounted || !identical(_controller.sessionFor(id), session)) return;
+    _readyThumbnails[id] = session;
+    _settleThumbnails();
+  }
+
+  void _settleThumbnails() {
+    _cancelThumbnails();
+    if (!mounted ||
+        !_appActive ||
+        _adaptiveDeferThumbnails ||
+        _readyThumbnails.isEmpty) {
+      return;
+    }
+    _thumbnailTimer = Timer(_thumbnailDelay, _captureNextThumbnail);
+  }
+
+  void _cancelThumbnails() {
+    _thumbnailGeneration++;
+    _thumbnailTimer?.cancel();
+    _thumbnailTimer = null;
+  }
+
+  bool _thumbnailCurrent(String id, RtspSession session, int generation) =>
+      mounted &&
+      _appActive &&
+      !_adaptiveDeferThumbnails &&
+      generation == _thumbnailGeneration &&
+      identical(_controller.sessionFor(id), session) &&
+      session.firstFrameRendered.value;
+
+  void _captureNextThumbnail() {
+    _thumbnailTimer = null;
+    if (!mounted ||
+        _capturingThumbnail ||
+        !_appActive ||
+        _adaptiveDeferThumbnails) {
+      return;
+    }
+    _readyThumbnails.removeWhere(
+      (id, session) =>
+          !identical(_controller.sessionFor(id), session) ||
+          !session.firstFrameRendered.value,
+    );
+    if (_readyThumbnails.isEmpty) return;
+    final id = _readyThumbnails.keys.first;
+    final session = _readyThumbnails.remove(id)!;
+    _capturingThumbnail = true;
+    unawaited(
+      _captureThumbnail(id, session, _thumbnailGeneration).whenComplete(() {
+        _capturingThumbnail = false;
+        if (mounted && _readyThumbnails.isNotEmpty) _settleThumbnails();
+      }),
+    );
+  }
+
+  Future<void> _captureThumbnail(
+    String id,
+    RtspSession session,
+    int generation,
+  ) async {
+    final store = AppScope.of(context);
+    final owner = session.generation;
+    final ownsPlayer = session.player != null;
+    bool stale() {
+      if (session.generation == owner &&
+          _thumbnailCurrent(id, session, generation)) {
+        return false;
+      }
+      if (mounted && identical(_controller.sessionFor(id), session)) {
+        _readyThumbnails[id] = session;
+      }
+      return true;
+    }
+
+    try {
+      final shot = session.screenshot();
+      final Uint8List? bytes;
+      try {
+        bytes = await shot.timeout(const Duration(seconds: 3));
+      } on TimeoutException {
+        final ended = shot.then<void>((_) {}, onError: (_) {});
+        await (ownsPlayer ? ended : Future.any([ended, session.whenDisposed]));
+        return;
+      }
+      if (stale() || bytes == null) return;
+      final capturedAt = DateTime.now().toUtc();
+      final png = await _thumbnailPng(bytes);
+      if (png == null || stale()) return;
+      _capturedThumbnails.add(id);
+      _unwatchThumbnail(id);
+      if (!await store.updateCameraSnapshot(id, png, capturedAt: capturedAt)) {
+        _capturedThumbnails.remove(id);
+      }
+    } on Object {
+      return;
+    }
   }
 
   Future<void> _toggleWindowFullscreen() async {
@@ -462,9 +741,8 @@ class _MonitorPageState extends State<MonitorPage> with WidgetsBindingObserver {
                 (item) => item.id == layout.id,
               );
               unawaited(
-                AppScope.of(
-                  context,
-                ).setLayout(layouts[(current + 1) % layouts.length].id),
+                AppScope.of(context)
+                    .setLayout(layouts[(current + 1) % layouts.length].id),
               );
               return KeyEventResult.handled;
             }
@@ -499,8 +777,7 @@ class _MonitorPageState extends State<MonitorPage> with WidgetsBindingObserver {
                               mainAxisSize: MainAxisSize.min,
                               children: [
                                 const MonitorEmptyView(
-                                  message:
-                                      'Adicione sua primeira câmera para ver a imagem aqui.',
+                                  message: 'Adicione sua primeira câmera para ver a imagem aqui.',
                                 ),
                                 FilledButton.icon(
                                   onPressed: widget.onConfigure,
@@ -512,8 +789,7 @@ class _MonitorPageState extends State<MonitorPage> with WidgetsBindingObserver {
                           )
                         : visibleCount == 0
                         ? const MonitorEmptyView(
-                            message:
-                                'A grade está vazia. Associe câmeras em Layouts.',
+                            message: 'A grade está vazia. Associe câmeras em Layouts.',
                           )
                         : MonitorCameraViewport(
                             layout: layout,
@@ -533,14 +809,12 @@ class _MonitorPageState extends State<MonitorPage> with WidgetsBindingObserver {
                                     focusedIndex < from + visibleCount
                                 ? focusedIndex - from
                                 : null,
-                            children: [
-                              for (
-                                var offset = 0;
-                                offset < visibleCount;
-                                offset++
-                              )
-                                _cameraTile(slots, from + offset, cameraById),
-                            ],
+                            children: _cameraTiles(
+                              slots,
+                              from,
+                              visibleCount,
+                              cameraById,
+                            ),
                           ),
                   ),
                 ),
@@ -580,15 +854,34 @@ class _MonitorPageState extends State<MonitorPage> with WidgetsBindingObserver {
     );
   }
 
+  List<Widget> _cameraTiles(
+    List<String?> slots,
+    int from,
+    int visibleCount,
+    Map<String, CameraDevice> cameraById,
+  ) {
+    final tiles = <Widget>[];
+    var controllerSlot = 0;
+    for (var offset = 0; offset < visibleCount; offset++) {
+      final slotIndex = from + offset;
+      final id = slots[slotIndex];
+      final camera = id == null ? null : cameraById[id];
+      final wireSlot = camera == null ? null : controllerSlot++;
+      tiles.add(_cameraTile(slots, slotIndex, cameraById, wireSlot: wireSlot));
+    }
+    return tiles;
+  }
+
   Widget _cameraTile(
     List<String?> slots,
     int slotIndex,
-    Map<String, CameraDevice> cameraById,
-  ) {
+    Map<String, CameraDevice> cameraById, {
+    int? wireSlot,
+  }) {
     final store = AppScope.of(context);
     final id = slots[slotIndex];
     final camera = id == null ? null : cameraById[id];
-    final session = id == null ? null : _sessions[id];
+    final session = id == null ? null : _controller.sessionFor(id);
     return MonitorCameraTile(
       key: ValueKey('monitor-camera-slot-$slotIndex'),
       camera: camera,
@@ -596,6 +889,10 @@ class _MonitorPageState extends State<MonitorPage> with WidgetsBindingObserver {
       fitMode: store.config.videoFitMode,
       labelMode: store.config.monitorLabelMode,
       showMenu: false,
+      slotIndex: wireSlot,
+      onRenderBoxChanged: wireSlot == null
+          ? null
+          : (size) => _controller.resizeSlot(wireSlot, size),
       autofocus:
           DeviceEnvironmentScope.of(context).isTelevision &&
           camera != null &&
@@ -715,6 +1012,9 @@ class _MonitorPageState extends State<MonitorPage> with WidgetsBindingObserver {
                     '${store.activeLayout.name} · cache ${store.config.bufferMs} · ${store.config.resourceMode}',
                     style: const TextStyle(color: Colors.white70, fontSize: 12),
                   ),
+                  if (_controller.isRustActive &&
+                      (_adaptiveConfigured || _recovery != null))
+                    _diagnosticAdaptive(),
                   const Divider(color: Color(0xFF344153)),
                   for (var index = 0; index < slots.length; index++)
                     if (slots[index] case final String id)
@@ -728,9 +1028,39 @@ class _MonitorPageState extends State<MonitorPage> with WidgetsBindingObserver {
     );
   }
 
+  Widget _diagnosticAdaptive() =>
+      ValueListenableBuilder<MonitorEngineDiagnostics>(
+        valueListenable: _controller.diagnostics,
+        builder: (context, diag, _) {
+          final details = EngineAdaptiveLabels.summary(
+            diag,
+            configured: _adaptiveConfigured,
+          );
+          return Padding(
+            padding: const EdgeInsets.only(top: 6),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    'Adaptação · $details',
+                    key: const ValueKey('monitor-adaptive-status'),
+                    style: const TextStyle(color: Colors.white70, fontSize: 11),
+                  ),
+                ),
+                TextButton(
+                  key: const ValueKey('monitor-adaptive-toggle'),
+                  onPressed: () => _setAdaptiveEnabled(!diag.adaptiveEnabled),
+                  child: Text(diag.adaptiveEnabled ? 'Desligar' : 'Ativar'),
+                ),
+              ],
+            ),
+          );
+        },
+      );
+
   Widget _diagnosticCamera(AppStore store, String id, int index) {
     final camera = store.cameras.where((item) => item.id == id).firstOrNull;
-    final session = _sessions[id];
+    final session = _controller.sessionFor(id);
     if (camera == null) return const SizedBox.shrink();
     if (session == null) {
       return _diagnosticRow(
@@ -818,14 +1148,16 @@ class _MonitorPageState extends State<MonitorPage> with WidgetsBindingObserver {
         ),
       );
 
-  void _syncBackgroundSessions() {
-    for (final entry in _sessions.entries) {
-      unawaited(
-        entry.value.setBackground(
-          _focusedCameraId != null && entry.key != _focusedCameraId,
-        ),
-      );
+  void _setAdaptiveEnabled(bool enabled) {
+    _controller.setAdaptiveEnabled(enabled);
+    final recovery = _recovery;
+    if (recovery != null) {
+      unawaited(recovery.requestAdaptive(enabled));
     }
+  }
+
+  void _syncBackgroundSessions() {
+    _controller.updateFocus(_focusedCameraId);
   }
 
   void _handleBack() {
@@ -889,9 +1221,7 @@ class _MonitorPageState extends State<MonitorPage> with WidgetsBindingObserver {
     if (_refreshingDiagnostics || !_appActive || !mounted) return;
     _refreshingDiagnostics = true;
     try {
-      await Future.wait(
-        _sessions.values.map((session) => session.refreshDiagnostics()),
-      );
+      await _controller.refreshDiagnostics();
       if (mounted && _appActive && _showDiagnostics) {
         _diagnosticTick.value++;
       }
@@ -1167,6 +1497,8 @@ class _MonitorPageState extends State<MonitorPage> with WidgetsBindingObserver {
                   setState(() => _showDiagnostics = !_showDiagnostics);
                   _syncDiagnosticRefresh();
                   _revealControls();
+                } else if (value == 'adaptive') {
+                  _setAdaptiveEnabled(!_controller.adaptiveEnabled);
                 } else if (value == 'fullscreen') {
                   unawaited(_toggleWindowFullscreen());
                 } else if (value == 'hide') {
@@ -1203,6 +1535,16 @@ class _MonitorPageState extends State<MonitorPage> with WidgetsBindingObserver {
                       _showDiagnostics
                           ? 'Fechar diagnósticos'
                           : 'Diagnósticos das câmeras',
+                    ),
+                  ),
+                if (_controller.isRustActive &&
+                    (_adaptiveConfigured || _recovery != null))
+                  PopupMenuItem(
+                    value: 'adaptive',
+                    child: Text(
+                      _controller.adaptiveEnabled
+                          ? 'Desligar adaptação automática'
+                          : 'Ativar adaptação automática',
                     ),
                   ),
                 if (desktop)
@@ -1254,11 +1596,9 @@ class _MonitorPageState extends State<MonitorPage> with WidgetsBindingObserver {
   }
 
   Future<void> _restartSessions() async {
-    ++_generation;
-    final oldSessions = _sessions.values.toList();
-    _sessions.clear();
-    setState(() {});
-    await _releaseSessions(oldSessions);
+    if (!_controller.isRustActive) {
+      await _controller.clearLegacySessions();
+    }
     if (mounted && _appActive) await _syncSessions();
   }
 

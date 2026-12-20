@@ -10,8 +10,11 @@ class RtspRenderSize {
     required double boxWidth,
     required double boxHeight,
   }) {
-    if (videoWidth <= 0 ||
-        videoHeight <= 0 ||
+    const minSide = 64;
+    if (videoWidth < minSide ||
+        videoHeight < minSide ||
+        !boxWidth.isFinite ||
+        !boxHeight.isFinite ||
         boxWidth <= 0 ||
         boxHeight <= 0) {
       return null;
@@ -22,8 +25,8 @@ class RtspRenderSize {
     ].reduce((a, b) => a > b ? a : b);
     if (scale >= 0.85) return null;
     int even(double value) => (value.ceil() + 1) & ~1;
-    final width = even(videoWidth * scale).clamp(64, videoWidth);
-    final height = even(videoHeight * scale).clamp(64, videoHeight);
+    final width = even(videoWidth * scale).clamp(minSide, videoWidth);
+    final height = even(videoHeight * scale).clamp(minSide, videoHeight);
     return RtspRenderSize(width, height);
   }
 

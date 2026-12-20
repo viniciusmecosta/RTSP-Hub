@@ -1,0 +1,136 @@
+{
+  "version": 1,
+  "policy": "rtsp_latency_guard",
+  "cases": [
+    {
+      "id": "duas_leituras_altas",
+      "max_buffered_seconds": 2,
+      "strikes_to_resync": 2,
+      "steps": [
+        {
+          "buffered_seconds": 3,
+          "expected_resync": false
+        },
+        {
+          "buffered_seconds": 3,
+          "expected_resync": true
+        }
+      ]
+    },
+    {
+      "id": "alta_normal_alta",
+      "max_buffered_seconds": 2,
+      "strikes_to_resync": 2,
+      "steps": [
+        {
+          "buffered_seconds": 3,
+          "expected_resync": false
+        },
+        {
+          "buffered_seconds": 1,
+          "expected_resync": false
+        },
+        {
+          "buffered_seconds": 3,
+          "expected_resync": false
+        }
+      ]
+    },
+    {
+      "id": "nulo_nao_conta",
+      "max_buffered_seconds": 2,
+      "strikes_to_resync": 2,
+      "steps": [
+        {
+          "buffered_seconds": null,
+          "expected_resync": false
+        },
+        {
+          "buffered_seconds": 3,
+          "expected_resync": false
+        },
+        {
+          "buffered_seconds": null,
+          "expected_resync": false
+        },
+        {
+          "buffered_seconds": 3,
+          "expected_resync": true
+        }
+      ]
+    },
+    {
+      "id": "infinito_nao_conta",
+      "max_buffered_seconds": 2,
+      "strikes_to_resync": 2,
+      "steps": [
+        {
+          "buffered_seconds": null,
+          "expected_resync": false
+        },
+        {
+          "buffered_seconds": 3,
+          "expected_resync": false
+        },
+        {
+          "buffered_seconds": 3,
+          "expected_resync": true
+        }
+      ]
+    },
+    {
+      "id": "limite_exato",
+      "max_buffered_seconds": 2,
+      "strikes_to_resync": 2,
+      "steps": [
+        {
+          "buffered_seconds": 2,
+          "expected_resync": false
+        },
+        {
+          "buffered_seconds": 2,
+          "expected_resync": false
+        },
+        {
+          "buffered_seconds": 2,
+          "expected_resync": false
+        }
+      ]
+    },
+    {
+      "id": "sequencia_longa",
+      "max_buffered_seconds": 2,
+      "strikes_to_resync": 2,
+      "steps": [
+        {
+          "buffered_seconds": 3,
+          "expected_resync": false
+        },
+        {
+          "buffered_seconds": 3,
+          "expected_resync": true
+        },
+        {
+          "buffered_seconds": 3,
+          "expected_resync": false
+        },
+        {
+          "buffered_seconds": 3,
+          "expected_resync": true
+        },
+        {
+          "buffered_seconds": 1,
+          "expected_resync": false
+        },
+        {
+          "buffered_seconds": 3,
+          "expected_resync": false
+        },
+        {
+          "buffered_seconds": 3,
+          "expected_resync": true
+        }
+      ]
+    }
+  ]
+}

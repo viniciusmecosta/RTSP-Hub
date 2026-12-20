@@ -1,0 +1,557 @@
+{
+  "version": 1,
+  "policy": "rtsp_playback_health",
+  "cases": [
+    {
+      "id": "sondagem_apos_10s_sem_progresso",
+      "stall_timeout_ms": null,
+      "steps": [
+        {
+          "op": "begin",
+          "now_ms": 0
+        },
+        {
+          "op": "probe",
+          "now_ms": 9999,
+          "expected": false
+        },
+        {
+          "op": "probe",
+          "now_ms": 10000,
+          "expected": true
+        }
+      ]
+    },
+    {
+      "id": "progresso_de_posicao_adia_sondagem",
+      "stall_timeout_ms": null,
+      "steps": [
+        {
+          "op": "begin",
+          "now_ms": 0
+        },
+        {
+          "op": "probe",
+          "now_ms": 9000,
+          "expected": false
+        },
+        {
+          "op": "position",
+          "now_ms": 9000,
+          "position_ms": 5000
+        },
+        {
+          "op": "probe",
+          "now_ms": 15000,
+          "expected": false
+        },
+        {
+          "op": "probe",
+          "now_ms": 19000,
+          "expected": true
+        }
+      ]
+    },
+    {
+      "id": "posicao_repetida_nao_adia_sondagem",
+      "stall_timeout_ms": null,
+      "steps": [
+        {
+          "op": "begin",
+          "now_ms": 0
+        },
+        {
+          "op": "position",
+          "now_ms": 1000,
+          "position_ms": 1000
+        },
+        {
+          "op": "position",
+          "now_ms": 5000,
+          "position_ms": 1000
+        },
+        {
+          "op": "probe",
+          "now_ms": 10999,
+          "expected": false
+        },
+        {
+          "op": "probe",
+          "now_ms": 11000,
+          "expected": true
+        }
+      ]
+    },
+    {
+      "id": "posicao_negativa_nao_conta_como_progresso",
+      "stall_timeout_ms": null,
+      "steps": [
+        {
+          "op": "begin",
+          "now_ms": 0
+        },
+        {
+          "op": "position",
+          "now_ms": 3000,
+          "position_ms": -1000
+        },
+        {
+          "op": "probe",
+          "now_ms": 10000,
+          "expected": true
+        }
+      ]
+    },
+    {
+      "id": "sem_begin_nao_sonda_nem_para",
+      "stall_timeout_ms": null,
+      "steps": [
+        {
+          "op": "probe",
+          "now_ms": 60000,
+          "expected": false
+        },
+        {
+          "op": "stalled",
+          "now_ms": 60000,
+          "playing": true,
+          "buffering": false,
+          "video_pts": null,
+          "input_bytes_per_second": null,
+          "end_of_stream": true,
+          "expected": false
+        }
+      ]
+    },
+    {
+      "id": "sinal_ausente_nao_vira_zero",
+      "stall_timeout_ms": null,
+      "steps": [
+        {
+          "op": "begin",
+          "now_ms": 0
+        },
+        {
+          "op": "stalled",
+          "now_ms": 30000,
+          "playing": true,
+          "buffering": false,
+          "video_pts": null,
+          "input_bytes_per_second": null,
+          "end_of_stream": false,
+          "expected": false
+        },
+        {
+          "op": "probe",
+          "now_ms": 30000,
+          "expected": true
+        }
+      ]
+    },
+    {
+      "id": "bytes_zero_ocioso_por_20s",
+      "stall_timeout_ms": null,
+      "steps": [
+        {
+          "op": "begin",
+          "now_ms": 0
+        },
+        {
+          "op": "stalled",
+          "now_ms": 0,
+          "playing": true,
+          "buffering": false,
+          "video_pts": null,
+          "input_bytes_per_second": 0,
+          "end_of_stream": false,
+          "expected": false
+        },
+        {
+          "op": "stalled",
+          "now_ms": 19999,
+          "playing": true,
+          "buffering": false,
+          "video_pts": null,
+          "input_bytes_per_second": 0,
+          "end_of_stream": false,
+          "expected": false
+        },
+        {
+          "op": "stalled",
+          "now_ms": 20000,
+          "playing": true,
+          "buffering": false,
+          "video_pts": null,
+          "input_bytes_per_second": 0,
+          "end_of_stream": false,
+          "expected": true
+        }
+      ]
+    },
+    {
+      "id": "bytes_positivos_zeram_ociosidade",
+      "stall_timeout_ms": null,
+      "steps": [
+        {
+          "op": "begin",
+          "now_ms": 0
+        },
+        {
+          "op": "stalled",
+          "now_ms": 0,
+          "playing": true,
+          "buffering": false,
+          "video_pts": null,
+          "input_bytes_per_second": 0,
+          "end_of_stream": false,
+          "expected": false
+        },
+        {
+          "op": "stalled",
+          "now_ms": 15000,
+          "playing": true,
+          "buffering": false,
+          "video_pts": null,
+          "input_bytes_per_second": 100,
+          "end_of_stream": false,
+          "expected": false
+        },
+        {
+          "op": "stalled",
+          "now_ms": 25000,
+          "playing": true,
+          "buffering": false,
+          "video_pts": null,
+          "input_bytes_per_second": null,
+          "end_of_stream": false,
+          "expected": false
+        }
+      ]
+    },
+    {
+      "id": "video_avancando_renova_progresso",
+      "stall_timeout_ms": null,
+      "steps": [
+        {
+          "op": "begin",
+          "now_ms": 0
+        },
+        {
+          "op": "stalled",
+          "now_ms": 0,
+          "playing": true,
+          "buffering": false,
+          "video_pts": 1,
+          "input_bytes_per_second": null,
+          "end_of_stream": false,
+          "expected": false
+        },
+        {
+          "op": "stalled",
+          "now_ms": 5000,
+          "playing": true,
+          "buffering": false,
+          "video_pts": 2,
+          "input_bytes_per_second": null,
+          "end_of_stream": false,
+          "expected": false
+        },
+        {
+          "op": "stalled",
+          "now_ms": 24999,
+          "playing": true,
+          "buffering": false,
+          "video_pts": 2,
+          "input_bytes_per_second": null,
+          "end_of_stream": false,
+          "expected": false
+        },
+        {
+          "op": "stalled",
+          "now_ms": 25000,
+          "playing": true,
+          "buffering": false,
+          "video_pts": 2,
+          "input_bytes_per_second": null,
+          "end_of_stream": false,
+          "expected": true
+        }
+      ]
+    },
+    {
+      "id": "video_avancou_sem_pts_atual_nao_para",
+      "stall_timeout_ms": null,
+      "steps": [
+        {
+          "op": "begin",
+          "now_ms": 0
+        },
+        {
+          "op": "stalled",
+          "now_ms": 0,
+          "playing": true,
+          "buffering": false,
+          "video_pts": 1,
+          "input_bytes_per_second": null,
+          "end_of_stream": false,
+          "expected": false
+        },
+        {
+          "op": "stalled",
+          "now_ms": 5000,
+          "playing": true,
+          "buffering": false,
+          "video_pts": 2,
+          "input_bytes_per_second": null,
+          "end_of_stream": false,
+          "expected": false
+        },
+        {
+          "op": "stalled",
+          "now_ms": 25000,
+          "playing": true,
+          "buffering": false,
+          "video_pts": null,
+          "input_bytes_per_second": null,
+          "end_of_stream": false,
+          "expected": false
+        }
+      ]
+    },
+    {
+      "id": "video_parado_com_posicao_avancando",
+      "stall_timeout_ms": null,
+      "steps": [
+        {
+          "op": "begin",
+          "now_ms": 0
+        },
+        {
+          "op": "stalled",
+          "now_ms": 0,
+          "playing": true,
+          "buffering": false,
+          "video_pts": 1,
+          "input_bytes_per_second": null,
+          "end_of_stream": false,
+          "expected": false
+        },
+        {
+          "op": "position",
+          "now_ms": 1000,
+          "position_ms": 1000
+        },
+        {
+          "op": "stalled",
+          "now_ms": 1000,
+          "playing": true,
+          "buffering": false,
+          "video_pts": 1,
+          "input_bytes_per_second": null,
+          "end_of_stream": false,
+          "expected": false
+        },
+        {
+          "op": "position",
+          "now_ms": 15000,
+          "position_ms": 2000
+        },
+        {
+          "op": "stalled",
+          "now_ms": 20000,
+          "playing": true,
+          "buffering": false,
+          "video_pts": 1,
+          "input_bytes_per_second": null,
+          "end_of_stream": false,
+          "expected": false
+        },
+        {
+          "op": "position",
+          "now_ms": 30000,
+          "position_ms": 3000
+        },
+        {
+          "op": "stalled",
+          "now_ms": 49999,
+          "playing": true,
+          "buffering": false,
+          "video_pts": 1,
+          "input_bytes_per_second": null,
+          "end_of_stream": false,
+          "expected": false
+        },
+        {
+          "op": "stalled",
+          "now_ms": 50000,
+          "playing": true,
+          "buffering": false,
+          "video_pts": 1,
+          "input_bytes_per_second": null,
+          "end_of_stream": false,
+          "expected": false
+        }
+      ]
+    },
+    {
+      "id": "interrompido_por_20s",
+      "stall_timeout_ms": null,
+      "steps": [
+        {
+          "op": "begin",
+          "now_ms": 0
+        },
+        {
+          "op": "stalled",
+          "now_ms": 0,
+          "playing": false,
+          "buffering": false,
+          "video_pts": null,
+          "input_bytes_per_second": null,
+          "end_of_stream": false,
+          "expected": false
+        },
+        {
+          "op": "stalled",
+          "now_ms": 19999,
+          "playing": false,
+          "buffering": false,
+          "video_pts": null,
+          "input_bytes_per_second": null,
+          "end_of_stream": false,
+          "expected": false
+        },
+        {
+          "op": "stalled",
+          "now_ms": 20000,
+          "playing": false,
+          "buffering": false,
+          "video_pts": null,
+          "input_bytes_per_second": null,
+          "end_of_stream": false,
+          "expected": true
+        }
+      ]
+    },
+    {
+      "id": "buffering_reinicia_interrupcao",
+      "stall_timeout_ms": null,
+      "steps": [
+        {
+          "op": "begin",
+          "now_ms": 0
+        },
+        {
+          "op": "stalled",
+          "now_ms": 0,
+          "playing": true,
+          "buffering": true,
+          "video_pts": null,
+          "input_bytes_per_second": null,
+          "end_of_stream": false,
+          "expected": false
+        },
+        {
+          "op": "stalled",
+          "now_ms": 10000,
+          "playing": true,
+          "buffering": false,
+          "video_pts": null,
+          "input_bytes_per_second": null,
+          "end_of_stream": false,
+          "expected": false
+        },
+        {
+          "op": "stalled",
+          "now_ms": 20000,
+          "playing": true,
+          "buffering": true,
+          "video_pts": null,
+          "input_bytes_per_second": null,
+          "end_of_stream": false,
+          "expected": false
+        },
+        {
+          "op": "stalled",
+          "now_ms": 39999,
+          "playing": true,
+          "buffering": true,
+          "video_pts": null,
+          "input_bytes_per_second": null,
+          "end_of_stream": false,
+          "expected": false
+        },
+        {
+          "op": "stalled",
+          "now_ms": 40000,
+          "playing": true,
+          "buffering": true,
+          "video_pts": null,
+          "input_bytes_per_second": null,
+          "end_of_stream": false,
+          "expected": true
+        }
+      ]
+    },
+    {
+      "id": "fim_de_stream_para_imediato",
+      "stall_timeout_ms": null,
+      "steps": [
+        {
+          "op": "begin",
+          "now_ms": 0
+        },
+        {
+          "op": "stalled",
+          "now_ms": 1000,
+          "playing": true,
+          "buffering": false,
+          "video_pts": null,
+          "input_bytes_per_second": null,
+          "end_of_stream": true,
+          "expected": true
+        }
+      ]
+    },
+    {
+      "id": "limite_customizado_de_5s",
+      "stall_timeout_ms": 5000,
+      "steps": [
+        {
+          "op": "begin",
+          "now_ms": 0
+        },
+        {
+          "op": "stalled",
+          "now_ms": 0,
+          "playing": false,
+          "buffering": false,
+          "video_pts": null,
+          "input_bytes_per_second": null,
+          "end_of_stream": false,
+          "expected": false
+        },
+        {
+          "op": "stalled",
+          "now_ms": 4999,
+          "playing": false,
+          "buffering": false,
+          "video_pts": null,
+          "input_bytes_per_second": null,
+          "end_of_stream": false,
+          "expected": false
+        },
+        {
+          "op": "stalled",
+          "now_ms": 5000,
+          "playing": false,
+          "buffering": false,
+          "video_pts": null,
+          "input_bytes_per_second": null,
+          "end_of_stream": false,
+          "expected": true
+        }
+      ]
+    }
+  ]
+}

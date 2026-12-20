@@ -1,0 +1,512 @@
+{
+  "version": 1,
+  "policy": "rtsp_connection_coordinator",
+  "cases": [
+    {
+      "id": "limite_de_concorrencia_e_fila",
+      "max_concurrent": 2,
+      "spacing_ms": 0,
+      "preparation_timeout_ms": 60000,
+      "steps": [
+        {
+          "op": "request",
+          "ticket": "a",
+          "expected": {
+            "granted": [
+              "a"
+            ],
+            "rejected": [],
+            "active": 1,
+            "queued": 0
+          }
+        },
+        {
+          "op": "request",
+          "ticket": "b",
+          "expected": {
+            "granted": [
+              "a",
+              "b"
+            ],
+            "rejected": [],
+            "active": 2,
+            "queued": 0
+          }
+        },
+        {
+          "op": "request",
+          "ticket": "c",
+          "expected": {
+            "granted": [
+              "a",
+              "b"
+            ],
+            "rejected": [],
+            "active": 2,
+            "queued": 1
+          }
+        },
+        {
+          "op": "release",
+          "ticket": "a",
+          "expected": {
+            "granted": [
+              "a",
+              "b",
+              "c"
+            ],
+            "rejected": [],
+            "active": 2,
+            "queued": 0
+          }
+        },
+        {
+          "op": "release",
+          "ticket": "b",
+          "expected": {
+            "granted": [
+              "a",
+              "b",
+              "c"
+            ],
+            "rejected": [],
+            "active": 1,
+            "queued": 0
+          }
+        },
+        {
+          "op": "release",
+          "ticket": "c",
+          "expected": {
+            "granted": [
+              "a",
+              "b",
+              "c"
+            ],
+            "rejected": [],
+            "active": 0,
+            "queued": 0
+          }
+        }
+      ]
+    },
+    {
+      "id": "prioridade_maior_passa_na_fila",
+      "max_concurrent": 1,
+      "spacing_ms": 0,
+      "preparation_timeout_ms": 60000,
+      "steps": [
+        {
+          "op": "request",
+          "ticket": "base",
+          "expected": {
+            "granted": [
+              "base"
+            ],
+            "rejected": [],
+            "active": 1,
+            "queued": 0
+          }
+        },
+        {
+          "op": "request",
+          "ticket": "baixa",
+          "priority": 0,
+          "expected": {
+            "granted": [
+              "base"
+            ],
+            "rejected": [],
+            "active": 1,
+            "queued": 1
+          }
+        },
+        {
+          "op": "request",
+          "ticket": "alta",
+          "priority": 5,
+          "expected": {
+            "granted": [
+              "base"
+            ],
+            "rejected": [],
+            "active": 1,
+            "queued": 2
+          }
+        },
+        {
+          "op": "request",
+          "ticket": "media",
+          "priority": 2,
+          "expected": {
+            "granted": [
+              "base"
+            ],
+            "rejected": [],
+            "active": 1,
+            "queued": 3
+          }
+        },
+        {
+          "op": "release",
+          "ticket": "base",
+          "expected": {
+            "granted": [
+              "base",
+              "alta"
+            ],
+            "rejected": [],
+            "active": 1,
+            "queued": 2
+          }
+        },
+        {
+          "op": "release",
+          "ticket": "alta",
+          "expected": {
+            "granted": [
+              "base",
+              "alta",
+              "media"
+            ],
+            "rejected": [],
+            "active": 1,
+            "queued": 1
+          }
+        },
+        {
+          "op": "release",
+          "ticket": "media",
+          "expected": {
+            "granted": [
+              "base",
+              "alta",
+              "media",
+              "baixa"
+            ],
+            "rejected": [],
+            "active": 1,
+            "queued": 0
+          }
+        },
+        {
+          "op": "release",
+          "ticket": "baixa",
+          "expected": {
+            "granted": [
+              "base",
+              "alta",
+              "media",
+              "baixa"
+            ],
+            "rejected": [],
+            "active": 0,
+            "queued": 0
+          }
+        }
+      ]
+    },
+    {
+      "id": "cancelar_fila_nao_concede",
+      "max_concurrent": 1,
+      "spacing_ms": 0,
+      "preparation_timeout_ms": 60000,
+      "steps": [
+        {
+          "op": "request",
+          "ticket": "a",
+          "expected": {
+            "granted": [
+              "a"
+            ],
+            "rejected": [],
+            "active": 1,
+            "queued": 0
+          }
+        },
+        {
+          "op": "request",
+          "ticket": "b",
+          "expected": {
+            "granted": [
+              "a"
+            ],
+            "rejected": [],
+            "active": 1,
+            "queued": 1
+          }
+        },
+        {
+          "op": "request",
+          "ticket": "c",
+          "expected": {
+            "granted": [
+              "a"
+            ],
+            "rejected": [],
+            "active": 1,
+            "queued": 2
+          }
+        },
+        {
+          "op": "cancel",
+          "ticket": "b",
+          "expected": {
+            "granted": [
+              "a"
+            ],
+            "rejected": [
+              "b"
+            ],
+            "active": 1,
+            "queued": 1
+          }
+        },
+        {
+          "op": "release",
+          "ticket": "a",
+          "expected": {
+            "granted": [
+              "a",
+              "c"
+            ],
+            "rejected": [
+              "b"
+            ],
+            "active": 1,
+            "queued": 0
+          }
+        },
+        {
+          "op": "release",
+          "ticket": "c",
+          "expected": {
+            "granted": [
+              "a",
+              "c"
+            ],
+            "rejected": [
+              "b"
+            ],
+            "active": 0,
+            "queued": 0
+          }
+        }
+      ]
+    },
+    {
+      "id": "prazo_de_preparacao_libera_vaga",
+      "max_concurrent": 1,
+      "spacing_ms": 0,
+      "preparation_timeout_ms": 2000,
+      "steps": [
+        {
+          "op": "request",
+          "ticket": "a",
+          "expected": {
+            "granted": [
+              "a"
+            ],
+            "rejected": [],
+            "active": 1,
+            "queued": 0
+          }
+        },
+        {
+          "op": "request",
+          "ticket": "b",
+          "expected": {
+            "granted": [
+              "a"
+            ],
+            "rejected": [],
+            "active": 1,
+            "queued": 1
+          }
+        },
+        {
+          "op": "elapse",
+          "ms": 1999,
+          "expected": {
+            "granted": [
+              "a"
+            ],
+            "rejected": [],
+            "active": 1,
+            "queued": 1
+          }
+        },
+        {
+          "op": "elapse",
+          "ms": 1,
+          "expected": {
+            "granted": [
+              "a",
+              "b"
+            ],
+            "rejected": [],
+            "active": 1,
+            "queued": 0
+          }
+        },
+        {
+          "op": "release",
+          "ticket": "a",
+          "expected": {
+            "granted": [
+              "a",
+              "b"
+            ],
+            "rejected": [],
+            "active": 1,
+            "queued": 0
+          }
+        },
+        {
+          "op": "release",
+          "ticket": "b",
+          "expected": {
+            "granted": [
+              "a",
+              "b"
+            ],
+            "rejected": [],
+            "active": 0,
+            "queued": 0
+          }
+        }
+      ]
+    },
+    {
+      "id": "liberacao_repetida_nao_duplica_vaga",
+      "max_concurrent": 1,
+      "spacing_ms": 0,
+      "preparation_timeout_ms": 60000,
+      "steps": [
+        {
+          "op": "request",
+          "ticket": "a",
+          "expected": {
+            "granted": [
+              "a"
+            ],
+            "rejected": [],
+            "active": 1,
+            "queued": 0
+          }
+        },
+        {
+          "op": "request",
+          "ticket": "b",
+          "expected": {
+            "granted": [
+              "a"
+            ],
+            "rejected": [],
+            "active": 1,
+            "queued": 1
+          }
+        },
+        {
+          "op": "release",
+          "ticket": "a",
+          "expected": {
+            "granted": [
+              "a",
+              "b"
+            ],
+            "rejected": [],
+            "active": 1,
+            "queued": 0
+          }
+        },
+        {
+          "op": "release",
+          "ticket": "a",
+          "expected": {
+            "granted": [
+              "a",
+              "b"
+            ],
+            "rejected": [],
+            "active": 1,
+            "queued": 0
+          }
+        },
+        {
+          "op": "request",
+          "ticket": "c",
+          "expected": {
+            "granted": [
+              "a",
+              "b"
+            ],
+            "rejected": [],
+            "active": 1,
+            "queued": 1
+          }
+        }
+      ]
+    },
+    {
+      "id": "dispose_rejeita_fila_e_novas",
+      "max_concurrent": 1,
+      "spacing_ms": 0,
+      "preparation_timeout_ms": 60000,
+      "steps": [
+        {
+          "op": "request",
+          "ticket": "a",
+          "expected": {
+            "granted": [
+              "a"
+            ],
+            "rejected": [],
+            "active": 1,
+            "queued": 0
+          }
+        },
+        {
+          "op": "request",
+          "ticket": "b",
+          "expected": {
+            "granted": [
+              "a"
+            ],
+            "rejected": [],
+            "active": 1,
+            "queued": 1
+          }
+        },
+        {
+          "op": "dispose",
+          "expected": {
+            "granted": [
+              "a"
+            ],
+            "rejected": [
+              "b"
+            ],
+            "active": 0,
+            "queued": 0
+          }
+        },
+        {
+          "op": "request",
+          "ticket": "c",
+          "expected": {
+            "granted": [
+              "a"
+            ],
+            "rejected": [
+              "b",
+              "c"
+            ],
+            "active": 0,
+            "queued": 0
+          }
+        }
+      ]
+    }
+  ]
+}

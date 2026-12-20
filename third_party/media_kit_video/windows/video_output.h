@@ -15,8 +15,10 @@
 #include <render.h>
 #include <render_gl.h>
 
+#include <atomic>
 #include <future>
 #include <memory>
+#include <mutex>
 
 #include <flutter/method_channel.h>
 #include <flutter/plugin_registrar_windows.h>
@@ -24,18 +26,28 @@
 
 #include "angle_surface_manager.h"
 #include "thread_pool.h"
+#include "video_output_size.h"
+
+enum class VideoOutputQueueMode {
+  kLegacy,
+  kLatest,
+};
 
 typedef struct _VideoOutputConfiguration {
   std::optional<int64_t> width;
   std::optional<int64_t> height;
   bool enable_hardware_acceleration;
+  std::optional<VideoOutputQueueMode> queue_mode;
 
-  _VideoOutputConfiguration(std::optional<int64_t> width = std::nullopt,
-                            std::optional<int64_t> height = std::nullopt,
-                            bool enable_hardware_acceleration = true)
+  _VideoOutputConfiguration(
+      std::optional<int64_t> width = std::nullopt,
+      std::optional<int64_t> height = std::nullopt,
+      bool enable_hardware_acceleration = true,
+      std::optional<VideoOutputQueueMode> queue_mode = std::nullopt)
       : width(width),
         height(height),
-        enable_hardware_acceleration(enable_hardware_acceleration) {}
+        enable_hardware_acceleration(enable_hardware_acceleration),
+        queue_mode(queue_mode) {}
 } VideoOutputConfiguration;
 
 class VideoOutput {
@@ -67,7 +79,8 @@ class VideoOutput {
   VideoOutput(int64_t handle,
               VideoOutputConfiguration configuration,
               flutter::PluginRegistrarWindows* registrar,
-              ThreadPool* thread_pool_ref);
+              ThreadPool* thread_pool_ref,
+              std::shared_ptr<VideoOutputDiagnostics> diagnostics);
 
   ~VideoOutput();
 
@@ -77,17 +90,59 @@ class VideoOutput {
   void SetSize(std::optional<int64_t> width, std::optional<int64_t> height);
 
  private:
-  void NotifyRender();
+  friend class VideoOutputManager;
 
-  void Render();
+  struct CallbackState : public std::enable_shared_from_this<CallbackState> {
+    struct PendingSize {
+      std::optional<int64_t> width;
+      std::optional<int64_t> height;
+    };
+
+    CallbackState(VideoOutput* output,
+                  ThreadPool* thread_pool,
+                  std::shared_ptr<VideoOutputDiagnostics> metrics,
+                  VideoOutputQueueMode mode)
+        : owner(output),
+          pool(thread_pool),
+          diagnostics(std::move(metrics)),
+          queue_mode(mode) {}
+
+    void NotifyRender();
+    void EnqueueLatestLocked();
+    void EnqueueLegacyLocked();
+    void ExecuteLatestRender();
+    void ExecuteLegacyResize();
+    void ExecuteLegacyRender();
+    VideoOutput* ActiveOwner();
+    void SetSize(std::optional<int64_t> width, std::optional<int64_t> height);
+    void ExecutePendingSize();
+    void Cancel();
+
+    std::atomic<VideoOutput*> owner;
+    ThreadPool* pool;
+    std::shared_ptr<VideoOutputDiagnostics> diagnostics;
+    VideoOutputQueueMode queue_mode;
+    std::mutex state_mutex;
+    bool cancelled = false;
+    bool render_scheduled = false;
+    bool render_dirty = false;
+    bool has_pending_size = false;
+    bool size_scheduled = false;
+    PendingSize pending_size{};
+    std::mutex textures_mutex;
+  };
+
+  std::shared_ptr<CallbackState> callback_state() const { return callbacks_; }
+
+  void ConsumePendingSize();
+
+  void Render(VideoOutputDiagnostics* diagnostics);
 
   void CheckAndResize();
 
   void Resize(int64_t required_width, int64_t required_height);
 
-  int64_t GetVideoWidth();
-
-  int64_t GetVideoHeight();
+  VideoOutputSize GetVideoSize();
 
   std::optional<int64_t> height_ = std::nullopt;
   std::optional<int64_t> width_ = std::nullopt;
@@ -101,9 +156,7 @@ class VideoOutput {
   // For preventing any asynchronous operations (primarily texture objects
   // deletion after unregister in |Resize|) access this object after
   // destruction.
-  bool destroyed_ = false;
-
-  std::mutex textures_mutex_ = std::mutex();
+  std::shared_ptr<CallbackState> callbacks_;
 
   std::unordered_map<int64_t, std::unique_ptr<flutter::TextureVariant>>
       texture_variants_ = {};

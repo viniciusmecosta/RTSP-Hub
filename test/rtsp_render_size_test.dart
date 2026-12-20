@@ -53,4 +53,32 @@ void main() {
     expect(a.closeTo(const RtspRenderSize(800, 450)), isFalse);
     expect(a.closeTo(null), isFalse);
   });
+
+  test(
+    'keeps the natural texture below the minimum and rejects invalid boxes',
+    () {
+      for (final (width, height) in [(32, 1280), (720, 32)]) {
+        expect(
+          RtspRenderSize.fit(
+            videoWidth: width,
+            videoHeight: height,
+            boxWidth: 10,
+            boxHeight: 10,
+          ),
+          isNull,
+        );
+      }
+      for (final width in [double.nan, double.infinity, 0.0]) {
+        expect(
+          RtspRenderSize.fit(
+            videoWidth: 1280,
+            videoHeight: 720,
+            boxWidth: width,
+            boxHeight: 180,
+          ),
+          isNull,
+        );
+      }
+    },
+  );
 }

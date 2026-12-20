@@ -10,6 +10,9 @@ class RtspConnectionCoordinator {
 
   final _queue = <RtspConnectionTicket>[];
   final _leases = <RtspConnectionLease>{};
+  final _openQueue = <RtspConnectionTicket>[];
+  final _openLeases = <RtspConnectionLease>{};
+  int? _maxOpens;
   final Duration preparationTimeout;
   final _clock = Stopwatch()..start();
   int _maxConcurrent;
@@ -17,17 +20,81 @@ class RtspConnectionCoordinator {
   Duration? _lastStart;
   Timer? _timer;
   int _active = 0;
+  int _stuck = 0;
+  bool _recovering = false;
   bool _disposed = false;
+
+  static const maxStuck = 64;
 
   int get activeConnections => _active;
   int get queuedConnections => _queue.length;
+  int get openingConnections => _openLeases.length;
+  int get queuedOpens => _openQueue.length;
+  bool get capsOpens => _maxOpens != null;
+  int get stuckCloses => _stuck;
+  bool get recovering => _recovering;
 
-  void configure({required int maxConcurrent, required Duration spacing}) {
+  void markStuck() {
+    _stuck++;
+    if (_stuck >= maxStuck) _recovering = true;
+  }
+
+  void clearStuck() {
+    if (_stuck > 0) _stuck--;
+    if (_recovering && _stuck < maxStuck ~/ 2) {
+      _recovering = false;
+      _drain();
+      _drainOpens();
+    }
+  }
+
+  void configure({
+    required int maxConcurrent,
+    required Duration spacing,
+    int? maxOpens,
+  }) {
     _maxConcurrent = maxConcurrent.clamp(1, 8);
     _spacing = spacing < Duration.zero ? Duration.zero : spacing;
+    _maxOpens = maxOpens?.clamp(1, 8);
     _timer?.cancel();
     _timer = null;
     _drain();
+    _drainOpens();
+  }
+
+  RtspConnectionTicket requestOpen({int priority = 0, Duration? timeout}) {
+    final ticket = RtspConnectionTicket._(this, priority, timeout);
+    if (_disposed) {
+      ticket._result.complete(null);
+    } else {
+      _openQueue.add(ticket);
+      _drainOpens();
+    }
+    return ticket;
+  }
+
+  void _drainOpens() {
+    while (!_disposed &&
+        !_recovering &&
+        _openQueue.isNotEmpty &&
+        (_maxOpens == null || _openLeases.length < _maxOpens!)) {
+      final next = _openQueue.removeAt(_highest(_openQueue));
+      late final RtspConnectionLease lease;
+      lease = RtspConnectionLease._(() {
+        _openLeases.remove(lease);
+        _drainOpens();
+      }, next._timeout);
+      _openLeases.add(lease);
+      next._result.complete(lease);
+    }
+  }
+
+  static int _highest(List<RtspConnectionTicket> queue) {
+    var next = 0;
+    for (var i = 1; i < queue.length; i++) {
+      if (queue[i].priority > queue[next].priority) next = i;
+    }
+    return next;
   }
 
   RtspConnectionTicket request({int priority = 0}) {
@@ -43,6 +110,7 @@ class RtspConnectionCoordinator {
 
   void _drain() {
     if (_disposed ||
+        _recovering ||
         _timer != null ||
         _active >= _maxConcurrent ||
         _queue.isEmpty) {
@@ -59,11 +127,7 @@ class RtspConnectionCoordinator {
       });
       return;
     }
-    var next = 0;
-    for (var i = 1; i < _queue.length; i++) {
-      if (_queue[i].priority > _queue[next].priority) next = i;
-    }
-    final ticket = _queue.removeAt(next);
+    final ticket = _queue.removeAt(_highest(_queue));
     _active++;
     _lastStart = _clock.elapsed;
     late final RtspConnectionLease lease;
@@ -81,6 +145,8 @@ class RtspConnectionCoordinator {
     if (_queue.remove(ticket)) {
       ticket._result.complete(null);
       _drain();
+    } else if (_openQueue.remove(ticket)) {
+      ticket._result.complete(null);
     }
   }
 
@@ -92,24 +158,29 @@ class RtspConnectionCoordinator {
       ticket._result.complete(null);
     }
     _queue.clear();
-    for (final lease in _leases.toList()) {
+    for (final ticket in _openQueue) {
+      ticket._result.complete(null);
+    }
+    _openQueue.clear();
+    for (final lease in [..._leases, ..._openLeases]) {
       lease.release();
     }
   }
 }
 
 class RtspConnectionTicket {
-  RtspConnectionTicket._(this._coordinator, this.priority);
+  RtspConnectionTicket._(this._coordinator, this.priority, [this._timeout]);
   final RtspConnectionCoordinator _coordinator;
-  final int priority;
+  int priority;
+  final Duration? _timeout;
   final _result = Completer<RtspConnectionLease?>();
   Future<RtspConnectionLease?> get ready => _result.future;
   void cancel() => _coordinator._cancel(this);
 }
 
 class RtspConnectionLease {
-  RtspConnectionLease._(this._onRelease, Duration timeout) {
-    _deadline = Timer(timeout, release);
+  RtspConnectionLease._(this._onRelease, Duration? timeout) {
+    if (timeout != null) _deadline = Timer(timeout, release);
   }
   final void Function() _onRelease;
   Timer? _deadline;

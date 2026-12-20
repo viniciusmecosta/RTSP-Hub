@@ -44,7 +44,7 @@ class CameraChannelProber {
     final probe = _activeProbe;
     _activeProbe = null;
     if (probe != null) {
-      await probe.disposeSession();
+      await probe.disposeProbe();
     }
   }
 
@@ -272,7 +272,7 @@ class CameraChannelProber {
       }
     }
     if (onSessionUpdate != null) session.removeListener(onSessionUpdate);
-    await session.disposeSession();
+    await session.disposeProbe();
     if (identical(_activeProbe, session)) {
       _activeProbe = null;
     }

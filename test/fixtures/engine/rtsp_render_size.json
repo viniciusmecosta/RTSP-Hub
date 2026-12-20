@@ -1,0 +1,231 @@
+{
+  "version": 1,
+  "policy": "rtsp_render_size",
+  "cases": [
+    {
+      "id": "fit_1920x1080_in_960x540",
+      "op": "fit",
+      "video_width": 1920,
+      "video_height": 1080,
+      "box_width": 960,
+      "box_height": 540,
+      "expected": {
+        "width": 960,
+        "height": 540
+      }
+    },
+    {
+      "id": "fit_1920x1080_in_1920x1080",
+      "op": "fit",
+      "video_width": 1920,
+      "video_height": 1080,
+      "box_width": 1920,
+      "box_height": 1080,
+      "expected": null
+    },
+    {
+      "id": "fit_1920x1080_in_1600x900",
+      "op": "fit",
+      "video_width": 1920,
+      "video_height": 1080,
+      "box_width": 1600,
+      "box_height": 900,
+      "expected": {
+        "width": 1600,
+        "height": 900
+      }
+    },
+    {
+      "id": "fit_1920x1080_in_1632x918",
+      "op": "fit",
+      "video_width": 1920,
+      "video_height": 1080,
+      "box_width": 1632,
+      "box_height": 918,
+      "expected": null
+    },
+    {
+      "id": "fit_1920x1080_in_1631x917",
+      "op": "fit",
+      "video_width": 1920,
+      "video_height": 1080,
+      "box_width": 1631,
+      "box_height": 917,
+      "expected": {
+        "width": 1632,
+        "height": 918
+      }
+    },
+    {
+      "id": "fit_1280x720_in_300x200",
+      "op": "fit",
+      "video_width": 1280,
+      "video_height": 720,
+      "box_width": 300,
+      "box_height": 200,
+      "expected": {
+        "width": 356,
+        "height": 200
+      }
+    },
+    {
+      "id": "fit_640x480_in_100x100",
+      "op": "fit",
+      "video_width": 640,
+      "video_height": 480,
+      "box_width": 100,
+      "box_height": 100,
+      "expected": {
+        "width": 134,
+        "height": 100
+      }
+    },
+    {
+      "id": "fit_1920x1080_in_0x540",
+      "op": "fit",
+      "video_width": 1920,
+      "video_height": 1080,
+      "box_width": 0,
+      "box_height": 540,
+      "expected": null
+    },
+    {
+      "id": "fit_0x1080_in_960x540",
+      "op": "fit",
+      "video_width": 0,
+      "video_height": 1080,
+      "box_width": 960,
+      "box_height": 540,
+      "expected": null
+    },
+    {
+      "id": "fit_1920x-1_in_960x540",
+      "op": "fit",
+      "video_width": 1920,
+      "video_height": -1,
+      "box_width": 960,
+      "box_height": 540,
+      "expected": null
+    },
+    {
+      "id": "fit_1921x1081_in_800x600",
+      "op": "fit",
+      "video_width": 1921,
+      "video_height": 1081,
+      "box_width": 800,
+      "box_height": 600,
+      "expected": {
+        "width": 1068,
+        "height": 600
+      }
+    },
+    {
+      "id": "fit_1000x1000_in_849x849",
+      "op": "fit",
+      "video_width": 1000,
+      "video_height": 1000,
+      "box_width": 849,
+      "box_height": 849,
+      "expected": {
+        "width": 850,
+        "height": 850
+      }
+    },
+    {
+      "id": "fit_1000x1000_in_850x850",
+      "op": "fit",
+      "video_width": 1000,
+      "video_height": 1000,
+      "box_width": 850,
+      "box_height": 850,
+      "expected": null
+    },
+    {
+      "id": "fit_3840x2160_in_500x300",
+      "op": "fit",
+      "video_width": 3840,
+      "video_height": 2160,
+      "box_width": 500,
+      "box_height": 300,
+      "expected": {
+        "width": 534,
+        "height": 300
+      }
+    },
+    {
+      "id": "fit_1280x720_in_100x100",
+      "op": "fit",
+      "video_width": 1280,
+      "video_height": 720,
+      "box_width": 100,
+      "box_height": 100,
+      "expected": {
+        "width": 178,
+        "height": 100
+      }
+    },
+    {
+      "id": "close_to_0",
+      "op": "close_to",
+      "width": 1000,
+      "height": 500,
+      "other": {
+        "width": 1000,
+        "height": 500
+      },
+      "expected": true
+    },
+    {
+      "id": "close_to_1",
+      "op": "close_to",
+      "width": 1000,
+      "height": 500,
+      "other": {
+        "width": 1099,
+        "height": 549
+      },
+      "expected": true
+    },
+    {
+      "id": "close_to_2",
+      "op": "close_to",
+      "width": 1000,
+      "height": 500,
+      "other": {
+        "width": 1101,
+        "height": 500
+      },
+      "expected": false
+    },
+    {
+      "id": "close_to_3",
+      "op": "close_to",
+      "width": 1000,
+      "height": 500,
+      "other": {
+        "width": 1000,
+        "height": 551
+      },
+      "expected": false
+    },
+    {
+      "id": "close_to_4",
+      "op": "close_to",
+      "width": 1000,
+      "height": 500,
+      "other": null,
+      "expected": false
+    },
+    {
+      "id": "close_to_5",
+      "op": "close_to",
+      "width": 640,
+      "height": 360,
+      "other": {
+        "width": 64,
+        "height": 64
+      },
+      "expected": false
+    }
+  ]
+}

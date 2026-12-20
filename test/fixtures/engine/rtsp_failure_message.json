@@ -1,0 +1,159 @@
+{
+  "version": 1,
+  "policy": "rtsp_failure_message",
+  "cases": [
+    {
+      "id": "timeout_transitorio",
+      "category": "transitorio",
+      "failure_kind": "timeout",
+      "message": "timed out sintético",
+      "expected_retry_eligible": true,
+      "expected_authentication": false,
+      "expected_decode": false
+    },
+    {
+      "id": "conexao_recusada_transitoria",
+      "category": "transitorio",
+      "failure_kind": "exception",
+      "message": "connection refused sintético",
+      "expected_retry_eligible": true,
+      "expected_authentication": false,
+      "expected_decode": false
+    },
+    {
+      "id": "rede_inacessivel_transitoria",
+      "category": "transitorio",
+      "failure_kind": "exception",
+      "message": "network is unreachable sintético",
+      "expected_retry_eligible": true,
+      "expected_authentication": false,
+      "expected_decode": false
+    },
+    {
+      "id": "erro_desconhecido_transitorio",
+      "category": "transitorio",
+      "failure_kind": "exception",
+      "message": "falha sintética",
+      "expected_retry_eligible": true,
+      "expected_authentication": false,
+      "expected_decode": false
+    },
+    {
+      "id": "credencial_401",
+      "category": "credencial",
+      "failure_kind": "exception",
+      "message": "401 sintético",
+      "expected_retry_eligible": false,
+      "expected_authentication": true,
+      "expected_decode": false
+    },
+    {
+      "id": "credencial_403",
+      "category": "credencial",
+      "failure_kind": "exception",
+      "message": "403 sintético",
+      "expected_retry_eligible": false,
+      "expected_authentication": true,
+      "expected_decode": false
+    },
+    {
+      "id": "credencial_unauthorized",
+      "category": "credencial",
+      "failure_kind": "exception",
+      "message": "unauthorized sintético",
+      "expected_retry_eligible": false,
+      "expected_authentication": true,
+      "expected_decode": false
+    },
+    {
+      "id": "credencial_acesso_negado",
+      "category": "credencial",
+      "failure_kind": "exception",
+      "message": "access denied sintético",
+      "expected_retry_eligible": false,
+      "expected_authentication": true,
+      "expected_decode": false
+    },
+    {
+      "id": "credencial_com_termo_codec_continua_credencial",
+      "category": "credencial",
+      "failure_kind": "exception",
+      "message": "401 codec sintético",
+      "expected_retry_eligible": false,
+      "expected_authentication": true,
+      "expected_decode": false
+    },
+    {
+      "id": "uri_formato_invalido",
+      "category": "uri",
+      "failure_kind": "format",
+      "message": "invalid uri sintética",
+      "expected_retry_eligible": false,
+      "expected_authentication": false,
+      "expected_decode": false
+    },
+    {
+      "id": "uri_caractere_invalido",
+      "category": "uri",
+      "failure_kind": "exception",
+      "message": "invalid character sintético",
+      "expected_retry_eligible": false,
+      "expected_authentication": false,
+      "expected_decode": false
+    },
+    {
+      "id": "nao_encontrado_404",
+      "category": "nao_encontrado",
+      "failure_kind": "exception",
+      "message": "404 sintético",
+      "expected_retry_eligible": false,
+      "expected_authentication": false,
+      "expected_decode": false
+    },
+    {
+      "id": "nao_encontrado_texto",
+      "category": "nao_encontrado",
+      "failure_kind": "exception",
+      "message": "not found sintético",
+      "expected_retry_eligible": false,
+      "expected_authentication": false,
+      "expected_decode": false
+    },
+    {
+      "id": "codec_explicito",
+      "category": "codec",
+      "failure_kind": "exception",
+      "message": "unsupported codec sintético",
+      "expected_retry_eligible": false,
+      "expected_authentication": false,
+      "expected_decode": true
+    },
+    {
+      "id": "codec_generico_sem_frase_explicita",
+      "category": "codec",
+      "failure_kind": "exception",
+      "message": "codec sintético",
+      "expected_retry_eligible": true,
+      "expected_authentication": false,
+      "expected_decode": true
+    },
+    {
+      "id": "dados_invalidos_de_codec",
+      "category": "codec",
+      "failure_kind": "exception",
+      "message": "invalid data sintético",
+      "expected_retry_eligible": true,
+      "expected_authentication": false,
+      "expected_decode": true
+    },
+    {
+      "id": "formato_decodificacao_nao_e_retentavel",
+      "category": "codec",
+      "failure_kind": "format",
+      "message": "decod sintético",
+      "expected_retry_eligible": false,
+      "expected_authentication": false,
+      "expected_decode": true
+    }
+  ]
+}

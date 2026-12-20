@@ -58,34 +58,31 @@ void main() {
     expect(store.resolveCamera(camera).mainPath, '/global');
   });
 
-  test(
-    'clona câmera copiando credenciais e configurações e alterando apenas o host',
-    () async {
-      await store.saveCamera(
-        id: '',
-        name: 'Portão 1',
-        host: '192.168.1.10',
-        port: '8554',
-        username: 'admin',
-        password: 'secret',
-        mainPath: '/live/main',
-        subPath: '/live/sub',
-      );
-      final source = store.cameras.single;
-      final success = await store.cloneCamera(source, newHost: '192.168.1.11');
+  test('clona câmera copiando credenciais e configurações e alterando apenas o host', () async {
+    await store.saveCamera(
+      id: '',
+      name: 'Portão 1',
+      host: '192.168.1.10',
+      port: '8554',
+      username: 'admin',
+      password: 'secret',
+      mainPath: '/live/main',
+      subPath: '/live/sub',
+    );
+    final source = store.cameras.single;
+    final success = await store.cloneCamera(source, newHost: '192.168.1.11');
 
-      expect(success, isTrue);
-      expect(store.cameras, hasLength(2));
-      final clone = store.cameras.last;
-      expect(clone.name, 'Portão 1 (cópia)');
-      expect(clone.host, '192.168.1.11');
-      expect(clone.port, 8554);
-      expect(clone.username, 'admin');
-      expect(clone.mainPath, '/live/main');
-      expect(clone.subPath, '/live/sub');
-      expect(await store.passwordFor(clone), 'secret');
-    },
-  );
+    expect(success, isTrue);
+    expect(store.cameras, hasLength(2));
+    final clone = store.cameras.last;
+    expect(clone.name, 'Portão 1 (cópia)');
+    expect(clone.host, '192.168.1.11');
+    expect(clone.port, 8554);
+    expect(clone.username, 'admin');
+    expect(clone.mainPath, '/live/main');
+    expect(clone.subPath, '/live/sub');
+    expect(await store.passwordFor(clone), 'secret');
+  });
 
   test('exporta e importa perfis com as câmeras usadas', () async {
     await saveCamera();
@@ -380,7 +377,6 @@ void main() {
     expect(await store.passwordFor(store.cameras.single), isNull);
   });
 
-
   test(
     'rejects malformed configuration backups without replacing settings',
     () async {
@@ -646,6 +642,63 @@ void main() {
     final restored = AppConfiguration.fromJson(store.config.toJson());
     expect(restored.layoutId, 'GRID_ALL');
     expect(restored.slotCameraIds, hasLength(17));
+  });
+
+  test('revisões monotônicas de credenciais avançam por câmera e globalmente sem expor senhas', () async {
+    expect(
+      await saveCamera(host: '192.168.10.1', password: 'secret-a'),
+      isTrue,
+    );
+    final cam = store.cameras.single;
+    final afterCreate = store.credentialRevisionFor(cam.id);
+    final camRev1 = store.cameraCredentialRevision(cam.id);
+    final globalRev1 = store.globalCredentialRevision;
+    expect(camRev1, greaterThan(0));
+
+    expect(
+      await store.saveCamera(
+        id: cam.id,
+        name: cam.name,
+        host: cam.host,
+        port: '',
+        username: cam.username,
+        password: 'secret-b',
+        mainPath: cam.mainPath,
+        subPath: cam.subPath,
+      ),
+      isTrue,
+    );
+    expect(store.cameraCredentialRevision(cam.id), camRev1 + 1);
+    expect(store.credentialRevisionFor(cam.id), afterCreate + 1);
+
+    expect(
+      await store.saveCamera(
+        id: cam.id,
+        name: cam.name,
+        host: cam.host,
+        port: '',
+        username: cam.username,
+        password: '',
+        mainPath: cam.mainPath,
+        subPath: cam.subPath,
+      ),
+      isTrue,
+    );
+    expect(store.cameraCredentialRevision(cam.id), camRev1 + 2);
+    expect(store.credentialRevisionFor(cam.id), afterCreate + 2);
+
+    expect(
+      await store.saveGlobalConnection(
+        username: store.config.defaultUser,
+        password: 'global-secret',
+        port: '${store.config.defaultPort}',
+        mainPath: store.config.defaultPath,
+        subPath: store.config.defaultSubPath,
+      ),
+      isTrue,
+    );
+    expect(store.globalCredentialRevision, globalRev1 + 1);
+    expect(store.credentialRevisionFor(cam.id), afterCreate + 3);
   });
 }
 

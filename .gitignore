@@ -62,3 +62,5 @@ app.*.map.json
 /config.json
 
 /config.backup.json
+
+/rust/target/

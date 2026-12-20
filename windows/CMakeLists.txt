@@ -72,6 +72,44 @@ endif()
 set(INSTALL_BUNDLE_DATA_DIR "${CMAKE_INSTALL_PREFIX}/data")
 set(INSTALL_BUNDLE_LIB_DIR "${CMAKE_INSTALL_PREFIX}")
 
+set(RTSP_FFI_DEFAULT OFF)
+if(CMAKE_CXX_COMPILER_ARCHITECTURE_ID STREQUAL "x64")
+  set(RTSP_FFI_DEFAULT ON)
+endif()
+option(RTSP_FFI "Build and bundle the Rust monitor library on Windows x64" ${RTSP_FFI_DEFAULT})
+if(DEFINED ENV{RTSP_FFI})
+  set(RTSP_FFI "$ENV{RTSP_FFI}")
+  if(NOT RTSP_FFI MATCHES "^(ON|OFF)$")
+    message(FATAL_ERROR "RTSP_FFI must be ON or OFF.")
+  endif()
+endif()
+if(RTSP_FFI AND NOT CMAKE_CXX_COMPILER_ARCHITECTURE_ID STREQUAL "x64")
+  message(FATAL_ERROR "RTSP_FFI requires Windows x64.")
+endif()
+if(RTSP_FFI)
+  find_program(CARGO_EXECUTABLE cargo HINTS "$ENV{USERPROFILE}/.cargo/bin")
+  if(NOT CARGO_EXECUTABLE)
+    message(FATAL_ERROR "RTSP_FFI requires Cargo. Install Rust via rustup or set RTSP_FFI=OFF.")
+  endif()
+
+  set(RTSP_FFI_TARGET "x86_64-pc-windows-msvc")
+  set(RTSP_FFI_TARGET_DIR "${CMAKE_CURRENT_BINARY_DIR}/rust-target")
+  set(RTSP_FFI_DLL "${RTSP_FFI_TARGET_DIR}/${RTSP_FFI_TARGET}/release/rtsp_ffi.dll")
+  add_custom_target(rtsp_ffi
+    COMMAND "${CARGO_EXECUTABLE}" build --release --locked -p rtsp-ffi
+      --target "${RTSP_FFI_TARGET}" --target-dir "${RTSP_FFI_TARGET_DIR}"
+      --config "target.${RTSP_FFI_TARGET}.rustflags=['-C','target-feature=+crt-static']"
+    BYPRODUCTS "${RTSP_FFI_DLL}"
+    WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/../rust"
+    VERBATIM)
+  add_dependencies(${BINARY_NAME} rtsp_ffi)
+  install(FILES "${RTSP_FFI_DLL}" DESTINATION "${INSTALL_BUNDLE_LIB_DIR}"
+    COMPONENT Runtime)
+else()
+  install(CODE "file(REMOVE \"\$ENV{DESTDIR}${INSTALL_BUNDLE_LIB_DIR}/rtsp_ffi.dll\")"
+    COMPONENT Runtime)
+endif()
+
 install(TARGETS ${BINARY_NAME} RUNTIME DESTINATION "${CMAKE_INSTALL_PREFIX}"
   COMPONENT Runtime)
 

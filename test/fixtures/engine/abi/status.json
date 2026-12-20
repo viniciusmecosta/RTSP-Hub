@@ -1,0 +1,18 @@
+{
+  "version": 1,
+  "abi_version": 1,
+  "codes": [
+    {"code": 0, "status": "ok"},
+    {"code": 1, "status": "version"},
+    {"code": 2, "status": "format"},
+    {"code": 3, "status": "limit"},
+    {"code": 4, "status": "invalid_id"},
+    {"code": 5, "status": "capacity"},
+    {"code": 6, "status": "internal"},
+    {"code": 7, "status": "busy"}
+  ],
+  "unexpected": {
+    "status": "unavailable",
+    "codes": [-2147483648, -1, 8, 42, 2147483647]
+  }
+}

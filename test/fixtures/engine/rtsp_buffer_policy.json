@@ -1,0 +1,114 @@
+{
+  "version": 1,
+  "policy": "rtsp_buffer_policy",
+  "cases": [
+    {
+      "id": "t-5_main",
+      "target_ms": -5,
+      "main_stream": true,
+      "expected_bytes": 262144
+    },
+    {
+      "id": "t-5_sub",
+      "target_ms": -5,
+      "main_stream": false,
+      "expected_bytes": 131072
+    },
+    {
+      "id": "t0_main",
+      "target_ms": 0,
+      "main_stream": true,
+      "expected_bytes": 262144
+    },
+    {
+      "id": "t0_sub",
+      "target_ms": 0,
+      "main_stream": false,
+      "expected_bytes": 131072
+    },
+    {
+      "id": "t99_main",
+      "target_ms": 99,
+      "main_stream": true,
+      "expected_bytes": 262144
+    },
+    {
+      "id": "t99_sub",
+      "target_ms": 99,
+      "main_stream": false,
+      "expected_bytes": 131072
+    },
+    {
+      "id": "t100_main",
+      "target_ms": 100,
+      "main_stream": true,
+      "expected_bytes": 262144
+    },
+    {
+      "id": "t100_sub",
+      "target_ms": 100,
+      "main_stream": false,
+      "expected_bytes": 131072
+    },
+    {
+      "id": "t250_main",
+      "target_ms": 250,
+      "main_stream": true,
+      "expected_bytes": 512000
+    },
+    {
+      "id": "t250_sub",
+      "target_ms": 250,
+      "main_stream": false,
+      "expected_bytes": 256000
+    },
+    {
+      "id": "t1000_main",
+      "target_ms": 1000,
+      "main_stream": true,
+      "expected_bytes": 2048000
+    },
+    {
+      "id": "t1000_sub",
+      "target_ms": 1000,
+      "main_stream": false,
+      "expected_bytes": 1024000
+    },
+    {
+      "id": "t2000_main",
+      "target_ms": 2000,
+      "main_stream": true,
+      "expected_bytes": 4096000
+    },
+    {
+      "id": "t2000_sub",
+      "target_ms": 2000,
+      "main_stream": false,
+      "expected_bytes": 2048000
+    },
+    {
+      "id": "t2001_main",
+      "target_ms": 2001,
+      "main_stream": true,
+      "expected_bytes": 4096000
+    },
+    {
+      "id": "t2001_sub",
+      "target_ms": 2001,
+      "main_stream": false,
+      "expected_bytes": 2048000
+    },
+    {
+      "id": "t9000_main",
+      "target_ms": 9000,
+      "main_stream": true,
+      "expected_bytes": 4096000
+    },
+    {
+      "id": "t9000_sub",
+      "target_ms": 9000,
+      "main_stream": false,
+      "expected_bytes": 2048000
+    }
+  ]
+}
