@@ -1,0 +1,435 @@
+name: Validar motor de vídeo
+
+on:
+  push:
+    branches:
+      - 'perf/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: validate-video-engine-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  FLUTTER_VERSION: '3.50.0'
+  CARGO_NDK_VERSION: '4.1.2'
+  ANDROID_NDK_VERSION: '28.2.13676358'
+  ANDROID_BUILD_TOOLS_VERSION: '36.0.0'
+
+jobs:
+  tooling:
+    if: github.ref_type == 'branch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+      - run: python3 -m unittest discover -s tool/tests
+
+  rust-core:
+    needs: tooling
+    runs-on: ubuntu-22.04
+    timeout-minutes: 25
+    defaults:
+      run:
+        working-directory: rust
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+      - uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: cargo-ubuntu-22.04-${{ runner.arch }}-x86_64-unknown-linux-gnu-${{ hashFiles('rust/rust-toolchain.toml', 'rust/Cargo.lock') }}
+      - run: rustc --version
+      - run: cargo fmt --all -- --check
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - run: cargo test --workspace --locked
+      - run: cargo build --release --locked -p rtsp-ffi
+      - name: Verificar arquitetura, exports e ABI do núcleo
+        shell: bash
+        run: |
+          python3 - target/release/librtsp_ffi.so <<'PY'
+          import ctypes
+          import re
+          import subprocess
+          import sys
+
+          path = sys.argv[1]
+          expected = {'rtsp_abi_version', 'rtsp_create', 'rtsp_destroy', 'rtsp_step'}
+          symbols = subprocess.check_output(['nm', '-D', '--defined-only', path], text=True)
+          exports = {line.split()[-1] for line in symbols.splitlines() if line.strip()}
+          assert exports == expected, f'Exports inesperados: {sorted(exports ^ expected)}'
+          dynamic = subprocess.check_output(['readelf', '-d', path], text=True)
+          assert not re.search(r'\b(RPATH|RUNPATH)\b', dynamic), dynamic
+          header = subprocess.check_output(['readelf', '-h', path], text=True)
+          assert 'ELF64' in header and 'Advanced Micro Devices X86-64' in header, header
+          library = ctypes.CDLL(path)
+          library.rtsp_abi_version.restype = ctypes.c_uint32
+          assert library.rtsp_abi_version() == 1
+          PY
+
+  flutter-legacy:
+    needs: tooling
+    runs-on: ubuntu-22.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+      - uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc
+        with:
+          channel: stable
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          cache: true
+          pub-cache: true
+      - run: flutter pub get --enforce-lockfile
+      - run: flutter analyze --no-pub --fatal-infos --fatal-warnings lib test
+      - name: Testar o modo legado sem a biblioteca Rust
+        shell: bash
+        run: |
+          test ! -e rust/target/release/librtsp_ffi.so
+          mapfile -d '' -t tests < <(find test -type f -name '*_test.dart' \
+            ! -path test/engine_bridge_native_test.dart \
+            ! -path test/engine_parity_test.dart \
+            ! -path test/engine_rust_integration_test.dart -print0 | sort -z)
+          test "${#tests[@]}" -gt 0
+          flutter test --no-pub --dart-define=RTSP_ENGINE=legacy --reporter expanded "${tests[@]}"
+
+  flutter-rust:
+    needs: tooling
+    runs-on: ubuntu-22.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+      - uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc
+        with:
+          channel: stable
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          cache: true
+          pub-cache: true
+      - uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: cargo-ubuntu-22.04-${{ runner.arch }}-x86_64-unknown-linux-gnu-${{ hashFiles('rust/rust-toolchain.toml', 'rust/Cargo.lock') }}
+      - name: Compilar a biblioteca exigida pelos testes
+        working-directory: rust
+        run: cargo build --release --locked -p rtsp-ffi
+      - run: flutter pub get --enforce-lockfile
+      - name: Testar a ponte, a paridade e a integração com Rust
+        shell: bash
+        run: |
+          export RTSP_HUB_TEST_LIBRARY="$PWD/rust/target/release/librtsp_ffi.so"
+          test -f "$RTSP_HUB_TEST_LIBRARY"
+          flutter test --no-pub --reporter expanded \
+            test/engine_bridge_native_test.dart test/engine_parity_test.dart test/engine_rust_integration_test.dart
+
+  linux-x64:
+    needs: tooling
+    runs-on: ubuntu-22.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        ffi: ['ON', 'OFF']
+    env:
+      RTSP_FFI: ${{ matrix.ffi }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+      - uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc
+        with:
+          channel: stable
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          cache: true
+          pub-cache: true
+      - uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684
+        if: matrix.ffi == 'ON'
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: cargo-ubuntu-22.04-${{ runner.arch }}-x86_64-unknown-linux-gnu-${{ hashFiles('rust/rust-toolchain.toml', 'rust/Cargo.lock') }}
+      - if: matrix.ffi == 'ON'
+        working-directory: rust
+        shell: bash
+        run: |
+          rustc --version
+          rustup target add x86_64-unknown-linux-gnu
+      - name: Instalar dependências do Linux
+        run: sudo apt-get update && sudo apt-get install -y clang cmake ninja-build pkg-config libgtk-3-dev libmpv-dev libepoxy-dev libsecret-1-dev dpkg-dev xvfb dbus-x11
+      - run: flutter pub get --enforce-lockfile
+      - name: Compilar em modo release e gerar os pacotes Debian e portátil
+        run: tool/package_linux_deb.sh
+      - name: Inspecionar os pacotes Linux
+        shell: bash
+        run: |
+          root="$(mktemp -d)"
+          trap 'rm -rf "$root"' EXIT
+          deb=(dist/*.deb)
+          test "${#deb[@]}" -eq 1
+          test "$(dpkg-deb -f "${deb[0]}" Package)" = rtsp-hub
+          test "$(dpkg-deb -f "${deb[0]}" Architecture)" = amd64
+          dpkg-deb -x "${deb[0]}" "$root/deb"
+          test -x "$root/deb/usr/bin/rtsp-hub"
+          tar -xzf dist/rtsp-hub-linux-x64.tar.gz -C "$root"
+          for package in "$root/deb/opt/rtsp-hub" "$root/rtsp-hub-linux-x64"; do
+            test -x "$package/RTSPHub"
+            test -x "$package/rtsp_hub"
+            test "$(find "$package/lib" -maxdepth 1 -type f -name 'libmpv.so.*' | wc -l)" -eq 1
+            readelf -d "$package/rtsp_hub" | grep -F '$ORIGIN/lib'
+            library="$package/lib/librtsp_ffi.so"
+            if [[ "$RTSP_FFI" == ON ]]; then
+              cmp "$library" build/linux/x64/release/bundle/lib/librtsp_ffi.so
+              readelf -h "$library" | grep -F 'Advanced Micro Devices X86-64'
+              python3 - "$library" "$package/rtsp_hub" <<'PY'
+          import re
+          import subprocess
+          import sys
+
+          for path in sys.argv[1:]:
+              symbols = subprocess.check_output(['objdump', '-T', path], text=True)
+              versions = [tuple(map(int, version.split('.'))) for version in re.findall(r'GLIBC_(\d+(?:\.\d+)+)', symbols)]
+              assert versions and max(versions) <= (2, 35), f'{path}: GLIBC {max(versions, default=None)}'
+          PY
+              RTSP_HUB_TEST_LIBRARY="$library" flutter test --no-pub --reporter expanded test/engine_bridge_native_test.dart
+            else
+              test ! -e "$library"
+              test ! -L "$library"
+            fi
+          done
+      - name: Abrir os pacotes Linux com configuração temporária
+        shell: bash
+        run: |
+          root="$(mktemp -d)"
+          trap 'rm -rf "$root"' EXIT
+          sudo apt-get install -y ./dist/*.deb
+          tar -xzf dist/rtsp-hub-linux-x64.tar.gz -C "$root"
+          for launcher in /usr/bin/rtsp-hub "$root/rtsp-hub-linux-x64/RTSPHub"; do
+            export HOME="$(mktemp -d "$root/profile.XXXXXX")"
+            export XDG_CONFIG_HOME="$HOME/config" XDG_DATA_HOME="$HOME/data" XDG_CACHE_HOME="$HOME/cache"
+            status=0
+            timeout 12s dbus-run-session -- xvfb-run -a "$launcher" --config || status=$?
+            test "$status" -eq 124
+          done
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: validacao-linux-x64-ffi-${{ matrix.ffi }}
+          path: |
+            dist/*.deb
+            dist/*.tar.gz
+          if-no-files-found: error
+          retention-days: 2
+          compression-level: 0
+
+  windows-x64:
+    needs: tooling
+    runs-on: windows-latest
+    timeout-minutes: 50
+    strategy:
+      fail-fast: false
+      matrix:
+        ffi: ['ON', 'OFF']
+    env:
+      RTSP_FFI: ${{ matrix.ffi }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+      - uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc
+        with:
+          channel: stable
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          cache: true
+          pub-cache: true
+      - uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684
+        if: matrix.ffi == 'ON'
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: cargo-windows-latest-${{ runner.arch }}-x86_64-pc-windows-msvc-${{ hashFiles('rust/rust-toolchain.toml', 'rust/Cargo.lock') }}
+      - if: matrix.ffi == 'ON'
+        working-directory: rust
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          rustc --version
+          rustup target add x86_64-pc-windows-msvc
+      - run: flutter pub get --enforce-lockfile
+      - run: flutter build windows --release --no-pub
+      - name: Gerar e extrair o ZIP e o instalador
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $bundle = 'build\windows\x64\runner\Release'
+          $withoutFfi = $env:RTSP_FFI -eq 'OFF'
+          ./tool/package_windows_runtime.ps1 -ReleaseDir $bundle -WithoutRtspFfi:$withoutFfi
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Compress-Archive -Path "$bundle\*" -DestinationPath dist\RTSP-Hub-windows-x64.zip
+          Expand-Archive -Path dist\RTSP-Hub-windows-x64.zip -DestinationPath "$env:RUNNER_TEMP\rtsp-portable"
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (!(Test-Path $iscc -PathType Leaf)) {
+            choco install innosetup --no-progress -y
+          }
+          $version = (Get-Item "$bundle\rtsp_hub.exe").VersionInfo.ProductVersion
+          $defines = @("/DAppVersion=$version")
+          if ($withoutFfi) { $defines += '/DWithoutRtspFfi=1' }
+          & $iscc @defines tool/windows-installer.iss
+          $installer = Get-Item "dist\RTSP-Hub-Setup-$version-x64.exe"
+          $installed = "$env:RUNNER_TEMP\rtsp-installed"
+          if ($withoutFfi) {
+            New-Item -ItemType Directory -Path $installed | Out-Null
+            New-Item -ItemType File -Path "$installed\rtsp_ffi.dll" | Out-Null
+          }
+          $process = Start-Process -FilePath $installer.FullName -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/DIR=`"$installed`"" -Wait -PassThru
+          if ($process.ExitCode -ne 0) { throw "Instalação falhou: $($process.ExitCode)" }
+      - name: Verificar o conteúdo dos pacotes e a DLL x64
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $required = @('rtsp_hub.exe', 'flutter_windows.dll', 'libmpv-2.dll', 'msvcp140.dll', 'vcruntime140.dll', 'vcruntime140_1.dll')
+          foreach ($dir in @("$env:RUNNER_TEMP\rtsp-portable", "$env:RUNNER_TEMP\rtsp-installed")) {
+            foreach ($file in $required) {
+              if (!(Test-Path (Join-Path $dir $file) -PathType Leaf)) { throw "$file ausente em $dir" }
+            }
+            $dll = Join-Path $dir 'rtsp_ffi.dll'
+            if ($env:RTSP_FFI -eq 'OFF') {
+              if (Test-Path $dll) { throw "DLL presente em $dir com RTSP_FFI=OFF" }
+              continue
+            }
+            if (!(Test-Path $dll -PathType Leaf)) { throw "DLL ausente em $dir" }
+            $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+            $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+            $dumpbin = Get-ChildItem (Join-Path $vs 'VC\Tools\MSVC') -Recurse -Filter dumpbin.exe |
+              Where-Object FullName -Match '\\Hostx64\\x64\\dumpbin\.exe$' | Select-Object -First 1
+            if (!$dumpbin) { throw 'dumpbin.exe ausente' }
+            $headers = & $dumpbin.FullName /headers /imports $dll
+            if (!($headers -match '^\s*8664 machine \(x64\)') -or !($headers -match '^File Type:\s+DLL')) {
+              throw "PE x64 inválido em $dll"
+            }
+            $report = & $dumpbin.FullName /exports $dll
+            $expected = @('rtsp_abi_version', 'rtsp_create', 'rtsp_destroy', 'rtsp_step')
+            $exports = $report | ForEach-Object {
+              if ($_ -match '^\s*\d+\s+[0-9A-Fa-f]+\s+[0-9A-Fa-f]+\s+(\S+)\s*$') { $Matches[1] }
+            } | Sort-Object
+            if (!($report -match "^\s*$($expected.Count) number of functions\s*$") -or
+                ($exports -join ',') -cne ($expected -join ',')) { throw "Exports inesperados: $exports" }
+            $env:RTSP_HUB_TEST_LIBRARY = $dll
+            flutter test --no-pub --reporter expanded test/engine_bridge_native_test.dart
+          }
+      - name: Confirmar falha da ponte quando a DLL está ausente
+        if: matrix.ffi == 'OFF'
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $false
+          $env:RTSP_HUB_TEST_LIBRARY = "$env:RUNNER_TEMP\rtsp-portable\rtsp_ffi.dll"
+          $output = flutter test --no-pub --reporter expanded test/engine_bridge_native_test.dart 2>&1
+          $status = $LASTEXITCODE
+          $output | Write-Output
+          if ($status -ne 1 -or !($output -match 'EngineUnavailableException\(libraryMissing\)')) {
+            throw "Falha esperada de biblioteca ausente, código obtido: $status"
+          }
+          exit 0
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: validacao-windows-x64-ffi-${{ matrix.ffi }}
+          path: |
+            dist/*.zip
+            dist/*.exe
+          if-no-files-found: error
+          retention-days: 2
+          compression-level: 0
+
+  android:
+    needs: tooling
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+      - uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc
+        with:
+          channel: stable
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          cache: true
+          pub-cache: true
+      - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb
+      - uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            rust/target
+          key: cargo-android-${{ runner.os }}-${{ runner.arch }}-armv7-aarch64-x86_64-api24-${{ env.ANDROID_NDK_VERSION }}-${{ env.CARGO_NDK_VERSION }}-${{ hashFiles('rust/rust-toolchain.toml', 'rust/Cargo.lock', 'rust/**/Cargo.toml') }}
+      - name: Preparar Java, Android SDK e NDK
+        shell: bash
+        run: |
+          flutter config --jdk-dir="$JAVA_HOME_21_X64"
+          sdkmanager 'platforms;android-36' "build-tools;$ANDROID_BUILD_TOOLS_VERSION" "ndk;$ANDROID_NDK_VERSION"
+          echo "$ANDROID_HOME/ndk/$ANDROID_NDK_VERSION/toolchains/llvm/prebuilt/linux-x86_64/bin" >> "$GITHUB_PATH"
+          echo "$ANDROID_HOME/build-tools/$ANDROID_BUILD_TOOLS_VERSION" >> "$GITHUB_PATH"
+      - name: Instalar targets Rust e cargo-ndk
+        shell: bash
+        working-directory: rust
+        run: |
+          rustc --version
+          rustup target add armv7-linux-androideabi aarch64-linux-android x86_64-linux-android
+          cargo install cargo-ndk --version "$CARGO_NDK_VERSION" --locked
+          test "$(cargo ndk --version)" = "cargo-ndk $CARGO_NDK_VERSION"
+      - run: flutter pub get --enforce-lockfile
+      - name: Compilar e validar o APK universal e os splits com Rust
+        shell: bash
+        env:
+          ORG_GRADLE_PROJECT_rtspFfi: 'true'
+        run: |
+          mkdir -p dist
+          outputs=build/app/outputs/flutter-apk
+          flutter build apk --release --no-pub --obfuscate --split-debug-info=build/symbols/universal
+          mv "$outputs/app-release.apk" dist/rtsp-hub-universal.apk
+          python3 tool/verify_android_apk.py dist/rtsp-hub-universal.apk
+          flutter build apk --release --no-pub --split-per-abi --obfuscate --split-debug-info=build/symbols/abi
+          for abi in armeabi-v7a arm64-v8a x86_64; do
+            apk="dist/rtsp-hub-$abi.apk"
+            mv "$outputs/app-$abi-release.apk" "$apk"
+            python3 tool/verify_android_apk.py "$apk" --abi "$abi"
+          done
+      - name: Compilar e validar o APK legado sem Rust
+        shell: bash
+        env:
+          ORG_GRADLE_PROJECT_rtspFfi: 'false'
+        run: |
+          flutter build apk --release --no-pub --obfuscate --split-debug-info=build/symbols/legacy
+          apk=dist/rtsp-hub-legacy.apk
+          mv build/app/outputs/flutter-apk/app-release.apk "$apk"
+          python3 tool/verify_android_apk.py "$apk" --legacy
+          if python3 tool/verify_android_apk.py "$apk" > "$RUNNER_TEMP/apk-negative.log" 2>&1; then
+            echo 'O verificador aceitou um APK sem a biblioteca obrigatória.' >&2
+            exit 1
+          fi
+          grep -E 'ValueError: .*esperado .*librtsp_ffi.so.*, encontrado \[\]' "$RUNNER_TEMP/apk-negative.log"
+      - name: Verificar o alinhamento dos APKs
+        shell: bash
+        run: |
+          for apk in dist/*.apk; do
+            zipalign -c -P 16 4 "$apk"
+          done
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: validacao-android
+          path: dist/*.apk
+          if-no-files-found: error
+          retention-days: 2
+          compression-level: 0
