@@ -95,3 +95,33 @@ fn review_health() {
         assert!(h.view(1).ready, "{t} {fx:?} {:?}", h.view(1));
     }
 }
+
+#[test]
+fn review_replay() {
+    let mut h = Harness::standard();
+    let b = h.batch(0, vec![layout(1, &[1], None)]);
+    assert_eq!(h.engine.step(b.clone()), h.engine.step(b));
+}
+
+#[test]
+fn replay_only_answers_the_last_identical_batch() {
+    let mut h = Harness::standard();
+    let first = h.batch(0, vec![layout(1, &[1, 2], None)]);
+    let reply = h.engine.step(first.clone()).expect("first batch");
+    h.sequence = first.sequence;
+    let stats = h.engine.stats();
+    let mut altered = first.clone();
+    altered.events = vec![layout(2, &[], None)];
+    assert_eq!(
+        h.engine.step(altered),
+        Err(EngineError::StaleSequence { last: 1, found: 1 })
+    );
+    assert_eq!(h.engine.stats(), stats);
+    assert_eq!(h.engine.step(first.clone()), Ok(reply));
+    assert_eq!(h.engine.stats(), stats);
+    h.send(200, vec![Input::Tick]);
+    assert_eq!(
+        h.engine.step(first),
+        Err(EngineError::StaleSequence { last: 2, found: 1 })
+    );
+}

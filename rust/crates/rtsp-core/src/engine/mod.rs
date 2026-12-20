@@ -61,6 +61,7 @@ enum Due {
 pub struct Engine {
     config: EngineConfig,
     last_sequence: Option<u64>,
+    last_reply: Option<(Batch, StepOutput)>,
     now: Millis,
     active: bool,
     shutdown: bool,
@@ -86,6 +87,7 @@ impl Engine {
         Ok(Self {
             config,
             last_sequence: None,
+            last_reply: None,
             now: Millis::ZERO,
             active: true,
             shutdown: false,
@@ -105,7 +107,13 @@ impl Engine {
     }
 
     pub fn step(&mut self, batch: Batch) -> Result<StepOutput, EngineError> {
+        if let Some((previous, reply)) = &self.last_reply
+            && *previous == batch
+        {
+            return Ok(reply.clone());
+        }
         self.validate(&batch)?;
+        let record = batch.clone();
         self.last_sequence = Some(batch.sequence);
         self.now = batch.now;
         let mut effects = Vec::new();
@@ -117,11 +125,13 @@ impl Engine {
         self.admit(&mut effects);
         discard_superseded(&mut effects);
         let state = self.publish();
-        Ok(StepOutput {
+        let reply = StepOutput {
             effects,
             state,
             next_due: self.next_due(),
-        })
+        };
+        self.last_reply = Some((record, reply.clone()));
+        Ok(reply)
     }
 
     pub fn next_due(&self) -> Option<Millis> {
