@@ -183,3 +183,30 @@ fn stranded_closes_beyond_the_limit_enter_recovery_without_reopening() {
     assert!(opens(&effects).is_empty(), "{effects:?}");
     assert!(h.engine.stats().sessions <= MAX_STUCK + 1);
 }
+
+#[test]
+fn recheck_replay_after_failed_step_returns_cached_and_no_mutation() {
+    let mut h = Harness::standard();
+    let first = h.batch(0, vec![layout(1, &[1], None)]);
+    let r1 = h.engine.step(first.clone()).unwrap();
+    let mut bad = first.clone();
+    bad.sequence = 2;
+    bad.epoch = 99;
+    assert!(h.engine.step(bad).is_err());
+    assert_eq!(h.engine.step(first), Ok(r1));
+}
+
+#[test]
+fn recheck_due_equal_now_with_pause_in_batch() {
+    let (mut h, open) = started_live(1);
+    h.send(
+        100,
+        vec![Input::Failure(open.target, FailureKind::Unreachable)],
+    );
+    let c = closes(&h.last)[0];
+    h.now(vec![Input::Closed(c)]);
+    let due = h.view(1).retry_at.unwrap().get();
+    let fx = h.send(due, vec![Input::Lifecycle { active: false }]);
+    assert!(opens(&fx).is_empty(), "{fx:?}");
+    assert_eq!(h.engine.next_due(), None);
+}
