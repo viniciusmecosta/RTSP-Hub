@@ -285,7 +285,7 @@ final class MonitorController {
   final _legacyMeta = <String, _LegacySessionMeta>{};
   final _cameraDrains = <String, Future<void>>{};
   final _migratingCameras = <String, Future<void>>{};
-  Future<void> _pendingTeardown = Future.value();
+  final Map<String, Future<void>> _teardowns = {};
   Future<void>? _disposing;
   int _legacySyncGen = 0;
   MonitorLayoutIntent? _latestIntent;
@@ -546,7 +546,7 @@ final class MonitorController {
 
     _connections.dispose();
     await Future.wait(closeFutures);
-    await _pendingTeardown;
+    await Future.wait(_teardowns.values.toList());
     _diagnostics.dispose();
   }
 
@@ -1753,8 +1753,6 @@ final class MonitorController {
 
     final generation = ++_legacySyncGen;
     _updateSlotTracking(intent);
-    await _pendingTeardown;
-    if (_disposed || !_appActive || generation != _legacySyncGen) return;
 
     _configureLegacyCoordinator(intent);
     final shadowLayout = _effectiveMode == EngineMode.shadow
@@ -1784,12 +1782,11 @@ final class MonitorController {
         if (old != null) staleSessions.add(old);
       }
     }
-    await _releaseSessions(staleSessions);
-    if (_disposed || !_appActive || generation != _legacySyncGen) return;
+    unawaited(_releaseSessions(staleSessions));
 
     for (final slot in visibleSlots) {
       final id = slot.camera.id;
-      final drain = _cameraDrains[id];
+      final drain = _cameraDrains[id] ?? _teardowns[id];
       if (drain != null) {
         unawaited(
           _syncLegacySlotAfterDrain(
@@ -1859,8 +1856,19 @@ final class MonitorController {
       _sessions.remove(id);
       _rustEngines.remove(id);
       _legacyMeta.remove(id);
-      await _releaseSessions([existing]);
-      if (_disposed || !_appActive || generation != _legacySyncGen) return;
+      unawaited(_releaseSessions([existing]));
+    }
+    if (_teardowns[id] case final teardown?) {
+      unawaited(
+        _syncLegacySlotAfterDrain(
+          slot,
+          intent,
+          generation,
+          teardown,
+          shadowLayout,
+        ),
+      );
+      return;
     }
     final priority = intent.focusedCameraId == id ? 10 : 0;
     final RtspSession session;
@@ -2038,14 +2046,21 @@ final class MonitorController {
     );
   }
 
-  Future<void> _releaseSessions(List<RtspSession> sessions) {
-    if (sessions.isEmpty) return _pendingTeardown;
-    final previous = _pendingTeardown;
-    final pending = () async {
-      await previous;
-      await Future.wait(sessions.map((session) => session.disposeSession()));
-    }();
-    _pendingTeardown = pending;
+  Future<void> _releaseSessions(List<RtspSession> sessions) =>
+      Future.wait(sessions.map(_releaseSession));
+
+  Future<void> _releaseSession(RtspSession session) {
+    final id = session.camera.id;
+    final previous = _teardowns[id];
+    late final Future<void> pending;
+    pending =
+        () async {
+          if (previous != null) await previous;
+          await session.disposeSession();
+        }().whenComplete(() {
+          if (identical(_teardowns[id], pending)) _teardowns.remove(id);
+        });
+    _teardowns[id] = pending;
     return pending;
   }
 

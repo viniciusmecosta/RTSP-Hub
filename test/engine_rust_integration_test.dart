@@ -58,6 +58,10 @@ final class _CameraBehavior {
   Completer<void>? closeGate;
   bool failBudget = false;
   int resolveCalls = 0;
+  bool failDispose = false;
+  Completer<void>? audioGate;
+  Completer<Uint8List?>? heldShot;
+  DateTime? thumbnailCapturedAt = DateTime.utc(2026);
 
   CameraDevice device({String? hostOverride}) => CameraDevice(
     id: id,
@@ -67,7 +71,7 @@ final class _CameraBehavior {
     useGlobalCredentials: useGlobalCredentials,
     mainPath: '/privado/$id/main',
     subPath: hasSub ? '/privado/$id/sub' : '',
-    thumbnailCapturedAt: DateTime.utc(2026),
+    thumbnailCapturedAt: thumbnailCapturedAt,
   );
 }
 
@@ -80,6 +84,7 @@ final class _FleetLog {
   final playersByCamera = <String, List<_MockPlayer>>{};
   final controllersByCamera = <String, List<_MockController>>{};
   final deferredPlayers = <_DeferredCameraPlayer>[];
+  final shots = <String>[];
 
   void record(String cameraId, String event) => events.add('$cameraId:$event');
 
@@ -481,13 +486,19 @@ class _DeferredCameraPlayer extends Fake implements Player {
   }
 
   @override
-  Future<void> setAudioTrack(AudioTrack track) async {}
+  Future<void> setAudioTrack(AudioTrack track) async {
+    await _behavior?.audioGate?.future;
+  }
 
   @override
   Future<Uint8List?> screenshot({
     String? format = 'image/jpeg',
     bool includeLibassSubtitles = false,
-  }) async => Uint8List(0);
+  }) async {
+    log.shots.add(behavior.id);
+    final held = behavior.heldShot;
+    return held == null ? Uint8List(0) : await held.future;
+  }
 
   @override
   Future<void> stop() async {
@@ -498,6 +509,7 @@ class _DeferredCameraPlayer extends Fake implements Player {
   @override
   Future<void> dispose() async {
     if (_disposed) return;
+    if (_behavior?.failDispose == true) throw StateError('dispose');
     if (_behavior?.holdOpen == true) await _behavior?.closeGate?.future;
     _disposed = true;
     _playing = false;
@@ -674,6 +686,125 @@ void main() {
       expect(native.abiVersion(), engineAbiVersion);
     },
   );
+
+  group('stuck closes and captures', () {
+    MonitorController create(
+      FakeAsync time,
+      Map<String, _CameraBehavior> fleet,
+      _FleetLog log, {
+      EngineMode mode = EngineMode.legacy,
+      bool cap = true,
+    }) => MonitorController(
+      flags: EngineFlags(engine: mode, openCap: cap, adaptive: false),
+      bridgeFactory: ({required clock, required latch}) =>
+          SyncEngineBridge(clock: clock),
+      clock: () => time.elapsed.inMilliseconds,
+      fallbackLatch: EngineFallbackLatch(),
+      playerFactory: _UriAwarePlayerFactory(fleet, log),
+      legacyConnectionSpacing: Duration.zero,
+    );
+
+    for (final cap in [true, false]) {
+      test('legacy resume is not delayed by another camera, cap=$cap', () {
+        fakeAsync((t) {
+          final gate = Completer<void>();
+          final fleet = {
+            'a': _CameraBehavior('a')
+              ..holdOpen = true
+              ..closeGate = gate,
+            'b': _CameraBehavior('b'),
+          };
+          final log = _FleetLog();
+          final c = create(t, fleet, log, cap: cap);
+          c.syncLayout(_intent(fleet));
+          t.elapse(const Duration(seconds: 1));
+          expect(c.sessionFor('b')!.firstFrameRendered.value, true);
+          c.setLifecycleActive(false);
+          t.elapse(const Duration(seconds: 1));
+          expect(log.openCounts['b'], 0);
+          c.setLifecycleActive(true);
+          t.elapse(const Duration(minutes: 2));
+          expect(c.sessionFor('b')!.firstFrameRendered.value, true);
+          expect(log.openedUris['b']!.length, 2);
+          expect(c.sessionFor('a'), isNull);
+          expect(log.openedUris['a']!.length, 1);
+          expect(log.openCounts['a'], 1);
+          gate.complete();
+          t.elapse(const Duration(milliseconds: 100));
+          expect(log.openCounts['a'], 1);
+          expect(log.openedUris['a']!.length, 2);
+          c.dispose();
+          t.elapse(const Duration(seconds: 20));
+        });
+      });
+    }
+
+    test('legacy replacement and shutdown wait only for their own camera', () {
+      fakeAsync((t) {
+        final gate = Completer<void>();
+        final fleet = {
+          'a': _CameraBehavior('a')
+            ..holdOpen = true
+            ..closeGate = gate,
+          'b': _CameraBehavior('b'),
+          'c': _CameraBehavior('c'),
+        };
+        final log = _FleetLog();
+        final c = create(t, fleet, log);
+        c.syncLayout(_intent(fleet, slotIds: ['a', 'b']));
+        t.elapse(const Duration(seconds: 1));
+        expect(c.sessionFor('b')!.firstFrameRendered.value, true);
+        c.syncLayout(_intent(fleet, slotIds: ['b', 'c']));
+        t.elapse(const Duration(seconds: 2));
+        expect(fleet['c']!.resolveCalls, 1);
+        expect(c.sessionFor('c')!.firstFrameRendered.value, true);
+        expect(c.sessionFor('b')!.firstFrameRendered.value, true);
+        var done = false;
+        c.dispose().then((_) => done = true);
+        t.elapse(const Duration(minutes: 2));
+        expect(done, false);
+        expect(log.openCounts['b'], 0);
+        expect(log.openCounts['c'], 0);
+        expect(log.openCounts['a'], 1);
+        gate.complete();
+        t.elapse(const Duration(milliseconds: 100));
+        expect(done, true);
+        expect(log.openCounts['a'], 0);
+      });
+    });
+
+    test('Rust shutdown waits for the real disposal', () async {
+      final fleet = {'l': _CameraBehavior('l')};
+      final gate = Completer<void>();
+      final log = _FleetLog();
+      final time = Stopwatch()..start();
+      final c = MonitorController(
+        flags: const EngineFlags(engine: EngineMode.rust, adaptive: false),
+        bridgeFactory: ({required clock, required latch}) =>
+            SyncEngineBridge(clock: clock),
+        clock: () => time.elapsedMilliseconds,
+        fallbackLatch: EngineFallbackLatch(),
+        playerFactory: _UriAwarePlayerFactory(fleet, log),
+      );
+      await c.syncLayout(_intent(fleet));
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      expect(c.sessionFor('l')!.firstFrameRendered.value, true);
+      fleet['l']!
+        ..holdOpen = true
+        ..closeGate = gate;
+      await c.syncLayout(_intent(fleet, slotIds: []));
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      var done = false;
+      final pending = c.dispose().then((_) => done = true);
+      await Future<void>.delayed(const Duration(seconds: 1));
+      expect(done, false);
+      expect(log.openCounts['l'], 1);
+      gate.complete();
+      await pending.timeout(const Duration(seconds: 1));
+      expect(log.openCounts['l'], 0);
+    });
+
+  });
 
   group('open cap', () {
     for (final (mode, openCap, expected) in [
