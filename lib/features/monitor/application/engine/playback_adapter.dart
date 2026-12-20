@@ -1,0 +1,371 @@
+import 'dart:async';
+import 'dart:io' show Platform;
+import 'dart:ui' show Rect;
+
+import 'package:flutter/foundation.dart';
+import 'package:media_kit/media_kit.dart';
+import 'package:media_kit_video/media_kit_video.dart';
+
+import '../../domain/rtsp_live_tuning.dart';
+import '../../domain/rtsp_render_size.dart';
+import '../diagnostics/session_metrics.dart';
+import '../rtsp_decode_budget.dart';
+import 'legacy_player_factory.dart';
+
+typedef HealthSample = ({double? videoPts, double? inputBytesPerSecond});
+
+typedef PlaybackMetrics = ({
+  MetricValue<String> decoder,
+  MetricValue<int> decodeDrops,
+  MetricValue<int> renderDrops,
+});
+
+abstract interface class PlaybackAdapter {
+  Player get player;
+  VideoController? get videoController;
+  Stream<PlayerLog> get logs;
+  Stream<String> get errors;
+  Stream<Duration> get positions;
+  Stream<bool> get playingEvents;
+  bool get playing;
+  bool get buffering;
+  bool get completed;
+  int? get width;
+  int? get height;
+  String? get currentResolution;
+  double? get currentFramesPerSecond;
+  int? get currentBitrate;
+
+  Future<void> prepare({required bool liveTuning});
+  void attachSurface();
+  Future<void> open();
+  Future<void> disableAudio();
+  Future<void> waitForFirstFrame({
+    required bool Function() isCurrent,
+    required VoidCallback onSignal,
+  });
+  Future<void> setDecodeBudget(bool background);
+  void releaseDecodeBudget();
+  Future<void> setTextureSize(RtspRenderSize? size);
+  Future<HealthSample> probeHealth();
+  Future<double?> probeLatency();
+  bool get supportsDiagnostics;
+  Future<String?> readHardwareDecoder();
+  Future<int?> readDroppedFrames();
+  Future<PlaybackMetrics> probeMetrics();
+  Future<Uint8List?> screenshot();
+  Future<void> close();
+}
+
+class LegacyPlaybackAdapter implements PlaybackAdapter {
+  LegacyPlaybackAdapter({
+    required this.factory,
+    required this.resolveStream,
+    required this.timeout,
+    required int bufferSize,
+  }) : player = factory.createPlayer(
+         PlayerConfiguration(
+           bufferSize: bufferSize,
+           muted: true,
+           logLevel: MPVLogLevel.error,
+           protocolWhitelist: _protocolWhitelist,
+         ),
+       );
+
+  final LegacyPlayerFactory factory;
+  final Uri Function() resolveStream;
+  final Duration timeout;
+  @override
+  final Player player;
+  VideoController? _videoController;
+  @override
+  VideoController? get videoController => _videoController;
+  RtspDecodeBudget? _decodeBudget;
+  final _unavailableHealthProperties = <String>{};
+
+  static const _protocolWhitelist = [
+    'rtsp',
+    'tcp',
+    'udp',
+    'rtp',
+    'tls',
+    'crypto',
+    'data',
+    'file',
+  ];
+
+  static final bool desktop =
+      !kIsWeb && (Platform.isLinux || Platform.isWindows || Platform.isMacOS);
+
+  static final String? _hwdecOverride = desktop
+      ? RtspLiveTuning.hwdecOverride(Platform.environment)
+      : null;
+
+  static final bool _softwareVideo =
+      desktop && RtspLiveTuning.softwareVideo(Platform.environment);
+
+  @override
+  Stream<PlayerLog> get logs => player.stream.log;
+  @override
+  Stream<String> get errors => player.stream.error;
+  @override
+  Stream<Duration> get positions => player.stream.position;
+  @override
+  Stream<bool> get playingEvents => player.stream.playing;
+  @override
+  bool get playing => player.state.playing;
+  @override
+  bool get buffering => player.state.buffering;
+  @override
+  bool get completed => player.state.completed;
+  @override
+  int? get width => player.state.width;
+  @override
+  int? get height => player.state.height;
+
+  VideoTrack get _track => player.state.tracks.video.firstWhere(
+    (item) => item.id != 'auto' && item.id != 'no',
+    orElse: () => player.state.track.video,
+  );
+
+  @override
+  String? get currentResolution {
+    final track = _track;
+    final width = track.w ?? player.state.videoParams.w;
+    final height = track.h ?? player.state.videoParams.h;
+    return width == null || height == null ? null : '$width×$height';
+  }
+
+  @override
+  double? get currentFramesPerSecond {
+    final fps = _track.fps;
+    return fps == null || fps <= 0 ? null : fps;
+  }
+
+  @override
+  int? get currentBitrate {
+    final bitrate = _track.bitrate;
+    return bitrate == null || bitrate <= 0 ? null : bitrate;
+  }
+
+  @override
+  Future<void> prepare({required bool liveTuning}) async {
+    final backend = player.platform;
+    if (backend is NativePlayer) {
+      final tuning = {
+        if (liveTuning)
+          ...RtspLiveTuning.properties(protocolWhitelist: _protocolWhitelist)
+        else
+          'cache-on-disk': 'no',
+        'aid': 'no',
+      };
+      for (final entry in tuning.entries) {
+        await backend.setProperty(entry.key, entry.value).timeout(timeout);
+      }
+      _decodeBudget = RtspDecodeBudget(
+        applySkipFrame: (value) => backend.setProperty(
+          'vd-lavc-skipframe',
+          value,
+          waitForInitialization: false,
+        ),
+      );
+    }
+  }
+
+  @override
+  void attachSurface() {
+    _videoController = factory.createController(
+      player,
+      VideoControllerConfiguration(
+        enableHardwareAcceleration: !_softwareVideo,
+        hwdec: _hwdecOverride,
+      ),
+    );
+  }
+
+  @override
+  Future<void> open() =>
+      player.open(Media(resolveStream().toString()), play: true);
+
+  @override
+  Future<void> disableAudio() => player.setAudioTrack(AudioTrack.no());
+
+  @override
+  Future<void> waitForFirstFrame({
+    required bool Function() isCurrent,
+    required VoidCallback onSignal,
+  }) async {
+    final controller = _videoController!;
+    await controller.waitUntilFirstFrameRendered;
+    if (!isCurrent()) return;
+    onSignal();
+    bool isReady() => hasRenderableFrame(
+      videoRect: controller.rect.value,
+      videoWidth: player.state.width,
+      videoHeight: player.state.height,
+    );
+    if (isReady()) return;
+    final completer = Completer<void>();
+    void check() {
+      if (!completer.isCompleted && (!isCurrent() || isReady())) {
+        completer.complete();
+      }
+    }
+
+    controller.rect.addListener(check);
+    final widthSub = player.stream.width.listen((_) => check());
+    final heightSub = player.stream.height.listen((_) => check());
+    try {
+      check();
+      await completer.future;
+    } finally {
+      controller.rect.removeListener(check);
+      await widthSub.cancel();
+      await heightSub.cancel();
+    }
+  }
+
+  @override
+  Future<void> setDecodeBudget(bool background) =>
+      _decodeBudget?.setBackground(background) ?? Future.value();
+
+  @override
+  void releaseDecodeBudget() {
+    _decodeBudget?.dispose();
+    _decodeBudget = null;
+  }
+
+  @override
+  Future<void> setTextureSize(RtspRenderSize? size) =>
+      _videoController!.setSize(width: size?.width, height: size?.height);
+
+  @override
+  Future<HealthSample> probeHealth() async {
+    final backend = player.platform;
+    Future<double?> property(String name) async {
+      if (backend is! NativePlayer ||
+          _unavailableHealthProperties.contains(name)) {
+        return null;
+      }
+      try {
+        final value = await backend
+            .getProperty(name)
+            .timeout(const Duration(milliseconds: 750));
+        final parsed = double.tryParse(value);
+        if (parsed == null) _unavailableHealthProperties.add(name);
+        return parsed;
+      } on Object {
+        _unavailableHealthProperties.add(name);
+        return null;
+      }
+    }
+
+    final values = await Future.wait([
+      property('video-pts'),
+      property('cache-speed'),
+    ]);
+
+    return (videoPts: values[0], inputBytesPerSecond: values[1]);
+  }
+
+  @override
+  Future<double?> probeLatency() async {
+    final backend = player.platform;
+    if (backend is! NativePlayer) return null;
+    try {
+      return double.tryParse(
+        await backend
+            .getProperty('demuxer-cache-duration')
+            .timeout(const Duration(milliseconds: 750)),
+      );
+    } on Object {
+      return null;
+    }
+  }
+
+  @override
+  bool get supportsDiagnostics => player.platform is NativePlayer;
+
+  @override
+  Future<String?> readHardwareDecoder() async {
+    final backend = player.platform;
+    if (backend is! NativePlayer) return null;
+    try {
+      return await backend.getProperty('hwdec-current');
+    } on Object {
+      return null;
+    }
+  }
+
+  @override
+  Future<int?> readDroppedFrames() async {
+    final backend = player.platform;
+    if (backend is! NativePlayer) return null;
+    try {
+      final rendered = await backend.getProperty('frame-drop-count');
+      final decoded = await backend.getProperty('decoder-frame-drop-count');
+      return (int.tryParse(rendered) ?? 0) + (int.tryParse(decoded) ?? 0);
+    } on Object {
+      return null;
+    }
+  }
+
+  @override
+  Future<PlaybackMetrics> probeMetrics() async {
+    final backend = player.platform;
+    Future<MetricValue<String>> property(String name) async {
+      if (backend is! NativePlayer) return const MetricUnavailable();
+      try {
+        final value = await backend
+            .getProperty(name)
+            .timeout(const Duration(milliseconds: 750));
+        return value.isEmpty ? const MetricUnavailable() : MetricKnown(value);
+      } on Object {
+        return const MetricUnavailable();
+      }
+    }
+
+    final decoder = await property('hwdec-current');
+    final decodeDrops = await property('decoder-frame-drop-count');
+    final renderDrops = await property('frame-drop-count');
+
+    return (
+      decoder: decoder,
+      decodeDrops: decodeDrops.map(int.tryParse),
+      renderDrops: renderDrops.map(int.tryParse),
+    );
+  }
+
+  @override
+  Future<Uint8List?> screenshot() => player.screenshot();
+
+  @override
+  Future<void> close() async {
+    releaseDecodeBudget();
+    try {
+      await player.stop().timeout(const Duration(milliseconds: 1800));
+    } on Object {
+      debugPrint('Falha ao encerrar a reprodução RTSP.');
+    }
+    try {
+      await player.dispose().timeout(const Duration(milliseconds: 1800));
+    } on Object {
+      debugPrint('Falha ao liberar o player RTSP.');
+    }
+  }
+}
+
+bool hasRenderableFrame({
+  required Rect? videoRect,
+  required int? videoWidth,
+  required int? videoHeight,
+}) {
+  final hasRect =
+      videoRect != null && videoRect.width > 1.0 && videoRect.height > 1.0;
+  final hasDimensions =
+      videoWidth != null &&
+      videoWidth > 0 &&
+      videoHeight != null &&
+      videoHeight > 0;
+  return hasRect && hasDimensions;
+}

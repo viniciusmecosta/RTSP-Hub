@@ -306,7 +306,7 @@ class _MonitorPageState extends State<MonitorPage> with WidgetsBindingObserver {
         _snapshotAttempts.remove(cameraId);
         return;
       }
-      final bytes = await session.player?.screenshot().timeout(
+      final bytes = await session.screenshot().timeout(
         const Duration(seconds: 3),
       );
       if (bytes == null || !mounted) {

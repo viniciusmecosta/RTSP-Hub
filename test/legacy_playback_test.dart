@@ -1,17 +1,24 @@
 import 'dart:async';
 import 'dart:io' show Platform;
-import 'dart:ui';
 
 import 'package:fake_async/fake_async.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart' show LogicalKeyboardKey;
 import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
+import 'package:rtsp_hub/app/data/app_configuration.dart';
+import 'package:rtsp_hub/app/state/app_store.dart';
 import 'package:rtsp_hub/features/camera_catalog/domain/camera_device.dart';
 import 'package:rtsp_hub/features/monitor/application/diagnostics/session_metrics.dart';
 import 'package:rtsp_hub/features/monitor/application/engine/legacy_player_factory.dart';
 import 'package:rtsp_hub/features/monitor/application/rtsp_connection_coordinator.dart';
 import 'package:rtsp_hub/features/monitor/application/rtsp_session.dart';
+import 'package:rtsp_hub/features/monitor/presentation/monitor_page.dart';
+
+import 'global_connection_backup_test.dart'
+    show MemoryCredentials, MemoryRepository;
 
 class _NonNativeBackend extends Fake implements PlatformPlayer {}
 
@@ -20,6 +27,11 @@ class _Backend extends Fake implements NativePlayer {
   final tuningStarted = Completer<void>();
   Completer<void>? holdTuning;
   final List<String> effects;
+  @override
+  PlayerConfiguration get configuration =>
+      const PlayerConfiguration(libass: true);
+  int decodeDrops = 2;
+  int renderDrops = 3;
 
   @override
   Future<String> getProperty(
@@ -29,8 +41,8 @@ class _Backend extends Fake implements NativePlayer {
     effects.add('probe $property');
     return switch (property) {
       'hwdec-current' => 'test',
-      'decoder-frame-drop-count' => '2',
-      'frame-drop-count' => '3',
+      'decoder-frame-drop-count' => '$decodeDrops',
+      'frame-drop-count' => '$renderDrops',
       _ => '0',
     };
   }
@@ -56,14 +68,27 @@ class _Backend extends Fake implements NativePlayer {
 }
 
 class _Streams extends Fake implements PlayerStream {
-  final playingEvents = StreamController<bool>.broadcast(sync: true);
-  final errors = StreamController<String>.broadcast(sync: true);
+  final playingEvents = StreamController<bool>(
+    sync: true,
+    onCancel: () async {},
+  );
+  final errors = StreamController<String>(sync: true, onCancel: () async {});
+  final positions = StreamController<Duration>(
+    sync: true,
+    onCancel: () async {},
+  );
   @override
   Stream<bool> get playing => playingEvents.stream;
   @override
   Stream<String> get error => errors.stream;
   @override
-  Stream<Duration> get position => const Stream.empty();
+  Stream<Duration> get position => positions.stream;
+  @override
+  Stream<PlayerLog> get log => const Stream.empty();
+  @override
+  Stream<int?> get width => const Stream.empty();
+  @override
+  Stream<int?> get height => const Stream.empty();
 }
 
 class _Player extends Fake implements Player {
@@ -90,18 +115,32 @@ class _Player extends Fake implements Player {
   }
 
   @override
+  Future<Uint8List?> screenshot({
+    String? format = 'image/jpeg',
+    bool includeLibassSubtitles = false,
+  }) async {
+    effects.add('screenshot');
+    return Uint8List(0);
+  }
+
+  @override
   Future<void> stop() async => effects.add('stop');
 
   @override
   Future<void> dispose() async {
     effects.add('dispose');
-    await stream.playingEvents.close();
-    await stream.errors.close();
+    unawaited(stream.playingEvents.close());
+    unawaited(stream.errors.close());
+    unawaited(stream.positions.close());
   }
 }
 
 class _Controller extends Fake implements VideoController {
-  _Controller(this.effects);
+  _Controller(this.effects, this.player);
+  @override
+  final Player player;
+  @override
+  final notifier = ValueNotifier<PlatformVideoController?>(null);
   final List<String> effects;
   @override
   final rect = ValueNotifier<Rect?>(const Rect.fromLTWH(0, 0, 1280, 720));
@@ -122,8 +161,11 @@ class _Controller extends Fake implements VideoController {
 
 class _Factory extends LegacyPlayerFactory {
   final effects = <String>[];
-  final coordinator = RtspConnectionCoordinator(spacing: Duration.zero);
-  late final controller = _Controller(effects);
+  _Factory([RtspConnectionCoordinator? coordinator])
+    : coordinator =
+          coordinator ?? RtspConnectionCoordinator(spacing: Duration.zero);
+  final RtspConnectionCoordinator coordinator;
+  late final controller = _Controller(effects, player);
   late final player = _Player(effects, coordinator);
 
   @override
@@ -356,5 +398,154 @@ void main() {
       clock.flushMicrotasks();
       expect(clock.pendingTimers, isEmpty);
     });
+  });
+
+  test('the facade forwards snapshots and logs only while attached', () async {
+    final factory = _Factory();
+    final session = factory.session();
+    expect(await session.screenshot(), isNull);
+    expect(session.logs, isNull);
+    factory.controller.signal.complete();
+    await session.start();
+    expect(session.logs, same(factory.player.stream.log));
+    expect(await session.screenshot(), isEmpty);
+    await session.pause();
+    expect(await session.screenshot(), isNull);
+    expect(session.logs, isNull);
+    await session.disposeSession();
+    expect(factory.effects.skip(5), ['screenshot', 'stop', 'dispose']);
+  });
+
+  test('periodic samples distinguish decoder and renderer losses', () {
+    fakeAsync((clock) {
+      final factory = _Factory();
+      final session = factory.session();
+      final samples = <Map<String, Object>>[];
+      final metrics = SessionMetrics(
+        enabled: true,
+        sink: (record) {
+          if (record['kind'] == 'session') samples.add(record);
+        },
+        clock: () => clock.elapsed.inMilliseconds,
+        addTimings: (_) {},
+        removeTimings: (_) {},
+      );
+      session.attachMetrics(metrics.track());
+      factory.controller.signal.complete();
+      session.start();
+      clock.flushMicrotasks();
+      clock.elapse(metrics.minInterval);
+      factory.player.backend.decodeDrops += 4;
+      factory.player.backend.renderDrops += 1;
+      clock.elapse(metrics.minInterval);
+      expect(samples, hasLength(2));
+      expect(samples.last['decoder'], 'test');
+      expect(samples.last['input_w'], 1280);
+      expect(samples.last['input_h'], 720);
+      expect(samples.last['drops_decode'], 4);
+      expect(samples.last['drops_render'], 1);
+      session.disposeSession();
+      clock.flushMicrotasks();
+      metrics.dispose();
+      expect(clock.pendingTimers, isEmpty);
+    });
+  });
+
+  testWidgets('focus and Back retain one video and one open per camera', (
+    tester,
+  ) async {
+    final cameras = List.generate(
+      4,
+      (index) => CameraDevice(
+        id: '$index',
+        name: '$index',
+        host: 'example.invalid',
+        mainPath: '/$index',
+        subPath: '/sub/$index',
+        thumbnailCapturedAt: DateTime.utc(2026),
+      ),
+    );
+    final repository = MemoryRepository()
+      ..value = AppConfiguration(
+        cameras: cameras,
+        slotCameraIds: cameras.map((camera) => camera.id).toList(),
+        layoutId: 'GRID_4',
+        simpleMode: false,
+        tutorialCompleted: true,
+      );
+    final store = AppStore(
+      repository: repository,
+      credentials: MemoryCredentials(),
+    );
+    addTearDown(store.dispose);
+    await store.load();
+    final factories = <_Factory>[];
+    await tester.pumpWidget(
+      AppScope(
+        store: store,
+        child: MaterialApp(
+          home: MonitorPage(
+            onExit: () {},
+            onConfigure: () {},
+            now: tester.binding.clock.now,
+            sessionFactory:
+                ({
+                  required camera,
+                  required password,
+                  required defaultPort,
+                  required bufferMs,
+                  required useMainStream,
+                  required connectionCoordinator,
+                  required connectionPriority,
+                }) {
+                  final factory = _Factory(connectionCoordinator);
+                  factories.add(factory);
+                  factory.controller.signal.complete();
+                  connectionCoordinator.configure(
+                    maxConcurrent: 2,
+                    spacing: Duration.zero,
+                  );
+                  return RtspSession(
+                    camera: camera,
+                    password: password,
+                    defaultPort: defaultPort,
+                    bufferMs: bufferMs,
+                    useMainStream: useMainStream,
+                    connectionCoordinator: connectionCoordinator,
+                    connectionPriority: connectionPriority,
+                    playerFactory: factory,
+                  );
+                },
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.pump();
+    final videos = find.byType(Video, skipOffstage: false);
+    final surfaces = videos.evaluate().toList();
+    expect(surfaces, hasLength(4));
+    final focus = Focus.of(surfaces.first);
+    focus.requestFocus();
+    await tester.pump();
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pump();
+    expect(find.byType(Video), findsOneWidget);
+    expect(videos.evaluate(), orderedEquals(surfaces));
+    await tester.binding.handlePopRoute();
+    await tester.pump();
+    expect(find.byType(Video), findsNWidgets(4));
+    expect(videos.evaluate(), orderedEquals(surfaces));
+    expect(focus.hasPrimaryFocus, isTrue);
+    expect(factories, hasLength(4));
+    for (final factory in factories) {
+      expect(factory.effects.where((e) => e == 'surface'), hasLength(1));
+      expect(factory.effects.where((e) => e.startsWith('open ')), hasLength(1));
+    }
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump();
+    for (final factory in factories) {
+      expect(factory.effects.last, 'dispose');
+    }
   });
 }
