@@ -714,6 +714,91 @@ fn decode_failure_before_first_frame_does_not_close_the_session() {
 }
 
 #[test]
+fn permanent_decode_failure_is_not_overwritten_by_retryable_codec_failure() {
+    let mut h = Harness::standard();
+    let effects = h.send(0, vec![layout(1, &[1, 2, 3], None)]);
+    let first = open_for(&effects, 1);
+    let effects = h.advance_to(200);
+    let second = open_for(&effects, 2);
+    let effects = h.advance_to(400);
+    let third = open_for(&effects, 3);
+    let effects = h.send(
+        500,
+        vec![
+            Input::Failure(first.target, FailureKind::UnsupportedCodec),
+            Input::Failure(first.target, FailureKind::CodecFailure),
+            Input::Failure(second.target, FailureKind::MalformedStream),
+            Input::Failure(second.target, FailureKind::CodecFailure),
+            Input::Failure(third.target, FailureKind::CodecFailure),
+            Input::Failure(third.target, FailureKind::UnsupportedCodec),
+        ],
+    );
+    assert!(closes(&effects).is_empty());
+    let effects = h.advance_to(8_500);
+    assert_eq!(closes(&effects).len(), 3);
+    let unsupported = h.view(1);
+    assert_eq!(unsupported.status, SessionStatus::Error);
+    assert_eq!(
+        unsupported.failure,
+        Some(FailureCause::Reported(FailureKind::UnsupportedCodec))
+    );
+    assert_eq!(unsupported.retry_at, None);
+    let malformed = h.view(2);
+    assert_eq!(malformed.status, SessionStatus::Error);
+    assert_eq!(
+        malformed.failure,
+        Some(FailureCause::Reported(FailureKind::MalformedStream))
+    );
+    assert_eq!(malformed.retry_at, None);
+    let upgraded = h.view(3);
+    assert_eq!(upgraded.status, SessionStatus::Error);
+    assert_eq!(
+        upgraded.failure,
+        Some(FailureCause::Reported(FailureKind::UnsupportedCodec))
+    );
+    assert_eq!(upgraded.retry_at, None);
+}
+
+#[test]
+fn reported_timeout_while_opening_promotes_recorded_decode_failure() {
+    let mut h = Harness::standard();
+    let effects = h.send(0, vec![layout(1, &[1, 2], None)]);
+    let first = open_for(&effects, 1);
+    let effects = h.advance_to(200);
+    let second = open_for(&effects, 2);
+    let effects = h.send(
+        500,
+        vec![
+            Input::Failure(first.target, FailureKind::UnsupportedCodec),
+            Input::Failure(second.target, FailureKind::CodecFailure),
+        ],
+    );
+    assert!(closes(&effects).is_empty());
+    let effects = h.send(
+        7_900,
+        vec![
+            Input::Failure(first.target, FailureKind::Timeout),
+            Input::Failure(second.target, FailureKind::Timeout),
+        ],
+    );
+    assert_eq!(closes(&effects).len(), 2);
+    let unsupported = h.view(1);
+    assert_eq!(unsupported.status, SessionStatus::Error);
+    assert_eq!(
+        unsupported.failure,
+        Some(FailureCause::Reported(FailureKind::UnsupportedCodec))
+    );
+    assert_eq!(unsupported.retry_at, None);
+    let codec = h.view(2);
+    assert_eq!(codec.status, SessionStatus::Reconnecting);
+    assert_eq!(
+        codec.failure,
+        Some(FailureCause::Reported(FailureKind::CodecFailure))
+    );
+    assert!(codec.retry_at.is_some());
+}
+
+#[test]
 fn default_first_frame_timeout_is_eight_seconds() {
     let mut h = Harness::standard();
     let effects = h.send(0, vec![layout(1, &[1], None)]);

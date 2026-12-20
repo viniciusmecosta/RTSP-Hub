@@ -286,7 +286,8 @@ impl Engine {
                 } else if kind.is_decode() {
                     self.note_decode(target.session, kind);
                 } else {
-                    self.fail(target.session, FailureCause::Reported(kind), fx);
+                    let effective = self.effective_failure(target.session, kind);
+                    self.fail(target.session, FailureCause::Reported(effective), fx);
                 }
             }
             Input::EffectResult(target, outcome) => self.effect_result(target, outcome, fx),
@@ -714,9 +715,27 @@ impl Engine {
         }
     }
 
+    fn effective_failure(&self, id: SessionId, kind: FailureKind) -> FailureKind {
+        if kind == FailureKind::Timeout
+            && let Some(Phase::Opening(opening)) =
+                self.sessions.get(&id).map(|session| &session.phase)
+            && let Some(decode) = opening.decode
+        {
+            return decode;
+        }
+        kind
+    }
+
     fn note_decode(&mut self, id: SessionId, kind: FailureKind) {
         match self.sessions.get_mut(&id).map(|session| &mut session.phase) {
-            Some(Phase::Opening(opening)) => opening.decode = Some(kind),
+            Some(Phase::Opening(opening)) => {
+                let preserve = opening.decode.is_some_and(|existing| {
+                    !existing.is_retry_eligible() && kind.is_retry_eligible()
+                });
+                if !preserve {
+                    opening.decode = Some(kind);
+                }
+            }
             _ => self.ignored += 1,
         }
     }
