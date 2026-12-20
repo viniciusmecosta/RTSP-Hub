@@ -352,3 +352,63 @@ fn swaps_without_closed_stay_bounded_and_keep_every_owner() {
     );
     assert_eq!(stats.opens as usize, unconfirmed_closes(&h).len());
 }
+
+#[test]
+fn recheck_late_sample_dropped_by_before_events_probe() {
+    let (mut h, _) = started_live(1);
+    let Effect::ProbeHealth(p) = h.send(5_000, vec![Input::Tick])[0] else {
+        panic!()
+    };
+    let ignored = h.engine.stats().ignored_events;
+    let fx = h.send(10_001, vec![Input::Sample(p, healthy(10_001))]);
+    assert_eq!(
+        h.engine.stats().ignored_events,
+        ignored,
+        "valid sample for outstanding probe ignored: {fx:?}"
+    );
+    assert!(matches!(fx.as_slice(), [Effect::ProbeHealth(next)] if next.op != p.op));
+}
+
+#[test]
+fn recheck_stall_detected_when_reply_lags_probe_interval() {
+    let (mut h, _) = started_live(1);
+    let mut pending = None;
+    let mut detected = None;
+    for t in (5_000..=60_000).step_by(5_000) {
+        let mut ev = vec![];
+        if let Some(p) = pending.take() {
+            ev.push(Input::Sample(p, frozen()));
+        }
+        let fx = h.send(t + 1, ev);
+        pending = fx.iter().find_map(|e| match e {
+            Effect::ProbeHealth(p) => Some(*p),
+            _ => None,
+        });
+        if !h.view(1).ready {
+            detected = Some(t);
+            break;
+        }
+    }
+    assert_eq!(h.view(1).failure, Some(FailureCause::Stalled));
+    assert!(detected.is_some_and(|t| t <= 30_000), "{detected:?}");
+}
+
+#[test]
+fn budget_change_superseded_by_failure_in_the_same_batch_is_discarded() {
+    let mut h = Harness::standard();
+    h.send(0, vec![layout(1, &[1, 2], None)]);
+    let log = h.pump(1_000, |_| Reply::Live);
+    let effects: Vec<Effect> = log.iter().map(|(_, effect)| *effect).collect();
+    let other = open_for(&effects, 2).target;
+    let fx = h.send(
+        1_500,
+        vec![
+            layout(2, &[1, 2], Some(1)),
+            Input::Failure(other, FailureKind::Unreachable),
+        ],
+    );
+    assert!(
+        matches!(fx.as_slice(), [Effect::Close(target)] if target.session == other.session),
+        "{fx:?}"
+    );
+}

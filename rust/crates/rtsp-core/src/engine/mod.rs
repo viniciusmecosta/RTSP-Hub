@@ -886,7 +886,7 @@ impl Engine {
                         FailureCause::OpenTimeout
                     })
                 }
-                Phase::Live(_) => Due::Live,
+                Phase::Live(_) if pass == Pass::AfterEvents => Due::Live,
                 Phase::Closing {
                     deadline: Some(deadline),
                     ..
