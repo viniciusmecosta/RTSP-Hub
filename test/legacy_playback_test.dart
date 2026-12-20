@@ -139,9 +139,12 @@ class _Player extends Fake implements Player {
   @override
   Future<void> stop() async => effects.add('stop');
 
+  Completer<void>? holdDispose;
+
   @override
   Future<void> dispose() async {
     effects.add('dispose');
+    await holdDispose?.future;
     unawaited(stream.playingEvents.close());
     unawaited(stream.errors.close());
     unawaited(stream.positions.close());
@@ -246,6 +249,30 @@ class _TileSession extends RtspSession {
 }
 
 void main() {
+  test('probe disposal stops waiting while the player dispose is stuck', () {
+    fakeAsync((time) {
+      final factory = _Factory();
+      final hold = Completer<void>();
+      factory.player.holdDispose = hold;
+      final session = factory.session();
+      unawaited(session.start());
+      time.elapse(const Duration(seconds: 1));
+      var probeDone = false;
+      var released = false;
+      session.disposeProbe().then((_) => probeDone = true);
+      session.disposeSession().then((_) => released = true);
+      time.elapse(const Duration(milliseconds: 3599));
+      expect(factory.effects, contains('dispose'));
+      expect(probeDone, isFalse);
+      time.elapse(const Duration(milliseconds: 1));
+      expect(probeDone, isTrue);
+      expect(released, isFalse);
+      hold.complete();
+      time.flushMicrotasks();
+      expect(released, isTrue);
+    });
+  });
+
   test('R1 pause during tuning stops configuration and closes once', () async {
     final factory = _Factory();
     final session = factory.session();

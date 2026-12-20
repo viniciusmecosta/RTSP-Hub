@@ -160,6 +160,11 @@ class RtspSession extends ChangeNotifier {
 
   Future<void> disposeSession() => _disposing ??= _disposeSession();
 
+  Future<void> disposeProbe() => disposeSession().timeout(
+    const Duration(milliseconds: 3600),
+    onTimeout: () {},
+  );
+
   Future<void> _disposeSession() async {
     await _engine.disposeSession();
     status.dispose();
