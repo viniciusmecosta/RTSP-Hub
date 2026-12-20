@@ -291,4 +291,62 @@ void main() {
     expect(monitor.shotIds, ['cam-0', 'cam-1', 'cam-2']);
     await _close(tester);
   });
+
+  testWidgets('a screenshot timeout does not cancel the underlying capture', (
+    tester,
+  ) async {
+    final monitor = await _openMonitor(tester);
+    monitor.current('cam-0').render();
+    monitor.current('cam-1').render();
+    await tester.pump(const Duration(milliseconds: 600));
+    expect(monitor.shots, hasLength(1));
+    await tester.pump(const Duration(milliseconds: 3601));
+    final parallel = monitor.shots.where((shot) => !shot.$2.isCompleted).length;
+    for (final shot in monitor.shots) {
+      shot.$2.complete(null);
+    }
+    await _close(tester);
+    expect(parallel, 1);
+  });
+
+  testWidgets('a frame invalidated during PNG conversion is discarded', (
+    tester,
+  ) async {
+    final monitor = await _openMonitor(tester);
+    monitor.current('cam-0').render();
+    await tester.pump(const Duration(milliseconds: 600));
+    monitor.shots.single.$2.complete(Uint8List.fromList(_png));
+    await tester.idle();
+    expect(monitor.snapshots.saved, isEmpty);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+    await _settleDecode(tester);
+    final saved = monitor.snapshots.saved.length;
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await _close(tester);
+    expect(saved, 0);
+  });
+
+  testWidgets(
+    'a session swapped during PNG conversion cannot persist its old frame',
+    (tester) async {
+      final monitor = await _openMonitor(tester);
+      final stale = monitor.current('cam-0')..render();
+      await tester.pump(const Duration(milliseconds: 600));
+      await tester.tap(find.byKey(const ValueKey('monitor-camera-slot-0')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(monitor.current('cam-0'), same(stale));
+      monitor.shots.single.$2.complete(Uint8List.fromList(_png));
+      await tester.idle();
+      expect(monitor.snapshots.saved, isEmpty);
+      await tester.tap(find.byKey(const ValueKey('monitor-stream-hd')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(monitor.current('cam-0'), isNot(same(stale)));
+      await _settleDecode(tester);
+      final saved = monitor.snapshots.saved.length;
+      await _close(tester);
+      expect(saved, 0);
+    },
+  );
 }

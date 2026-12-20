@@ -508,20 +508,27 @@ class _MonitorPageState extends State<MonitorPage> with WidgetsBindingObserver {
     int generation,
   ) async {
     final store = AppScope.of(context);
+    bool stale() {
+      if (_thumbnailCurrent(id, session, generation)) return false;
+      if (mounted && identical(_controller.sessionFor(id), session)) {
+        _readyThumbnails[id] = session;
+      }
+      return true;
+    }
+
     try {
-      final bytes = await session.screenshot().timeout(
-        const Duration(seconds: 3),
-      );
-      if (!_thumbnailCurrent(id, session, generation)) {
-        if (mounted && identical(_controller.sessionFor(id), session)) {
-          _readyThumbnails[id] = session;
-        }
+      final shot = session.screenshot();
+      final Uint8List? bytes;
+      try {
+        bytes = await shot.timeout(const Duration(seconds: 3));
+      } on TimeoutException {
+        await shot.then<void>((_) {}, onError: (_) {});
         return;
       }
-      if (bytes == null) return;
+      if (stale() || bytes == null) return;
       final capturedAt = DateTime.now().toUtc();
       final png = await _thumbnailPng(bytes);
-      if (png == null || !mounted) return;
+      if (png == null || stale()) return;
       _capturedThumbnails.add(id);
       _unwatchThumbnail(id);
       if (!await store.updateCameraSnapshot(id, png, capturedAt: capturedAt)) {
