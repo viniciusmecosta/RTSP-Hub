@@ -1187,7 +1187,7 @@ final class MonitorController {
     final playback = attempt?.playback;
     if (attempt == null || attempt.closed || playback == null) return;
     final background = effect.skipFrame != EngineSkipFrame.normal;
-    final transitionSeq = attempt.beginBudgetTransition();
+    final transitionSeq = attempt.beginBudgetTransition(effect.skipFrame);
     _sourcesById[attempt.source]?.lastBackground = background;
     final engine = _rustEngines[attempt.cameraId];
     if (engine != null && !engine.disposed) {
@@ -2215,8 +2215,10 @@ final class _RustAttempt {
   int? _lastDecodeDrops;
   int? _lastRenderDrops;
   int _latestBudgetSeq = 0;
+  int _targetFirstSeq = 0;
   int _dropBaselineEpoch = 0;
   bool _budgetInFlight = false;
+  EngineSkipFrame _targetSkipFrame = EngineSkipFrame.normal;
   EngineSkipFrame _confirmedSkipFrame = EngineSkipFrame.normal;
 
   int get dropBaselineEpoch => _dropBaselineEpoch;
@@ -2235,8 +2237,12 @@ final class _RustAttempt {
     resetDropTracking();
   }
 
-  int beginBudgetTransition() {
+  int beginBudgetTransition(EngineSkipFrame target) {
     final seq = ++_latestBudgetSeq;
+    if (_targetSkipFrame != target) {
+      _targetSkipFrame = target;
+      _targetFirstSeq = seq;
+    }
     _budgetInFlight = true;
     invalidateDropTracking();
     return seq;
@@ -2248,6 +2254,17 @@ final class _RustAttempt {
     required bool applied,
   }) {
     invalidateDropTracking();
+    if (applied) {
+      if (skipFrame == _targetSkipFrame && seq >= _targetFirstSeq) {
+        _confirmedSkipFrame = skipFrame;
+        _budgetInFlight = false;
+        return;
+      }
+      if (seq < _targetFirstSeq) {
+        _confirmedSkipFrame = skipFrame;
+        return;
+      }
+    }
     if (seq != _latestBudgetSeq) return;
     _budgetInFlight = false;
     if (applied) {
