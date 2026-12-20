@@ -7,6 +7,7 @@ import 'package:rtsp_hub/app/data/app_configuration.dart';
 import 'package:rtsp_hub/app/state/app_store.dart';
 import 'package:rtsp_hub/features/camera_catalog/domain/camera_device.dart';
 import 'package:rtsp_hub/features/layouts/domain/freeform_slot.dart';
+import 'package:rtsp_hub/features/monitor/application/diagnostics/session_metrics.dart';
 import 'package:rtsp_hub/features/monitor/application/rtsp_session.dart';
 import 'package:rtsp_hub/features/monitor/presentation/monitor_page.dart';
 import 'package:rtsp_hub/features/monitor/presentation/widgets/monitor_camera_tile.dart';
@@ -50,6 +51,7 @@ Future<({AppStore store, List<_Session> sessions})> _openMonitor(
   bool simple = false,
   String resourceMode = 'balanced',
   Completer<void>? blocked,
+  SessionMetrics Function() metricsFactory = SessionMetrics.fromEnvironment,
 }) async {
   final cameras = List.generate(
     4,
@@ -90,6 +92,7 @@ Future<({AppStore store, List<_Session> sessions})> _openMonitor(
           now: tester.binding.clock.now,
           onExit: () {},
           onConfigure: () {},
+          metricsFactory: metricsFactory,
           sessionFactory:
               ({
                 required camera,
@@ -122,6 +125,50 @@ Future<({AppStore store, List<_Session> sessions})> _openMonitor(
 }
 
 void main() {
+  testWidgets('monitor keeps the same sessions with diagnostics on and off', (
+    tester,
+  ) async {
+    Future<List<Object>> observe({required bool enabled}) async {
+      final records = <Map<String, Object>>[];
+      late SessionMetrics metrics;
+      final monitor = await _openMonitor(
+        tester,
+        metricsFactory: () => metrics = SessionMetrics(
+          enabled: enabled,
+          sink: records.add,
+          addTimings: (_) {},
+          removeTimings: (_) {},
+        ),
+      );
+      final observed = <Object>[
+        for (final session in monitor.sessions)
+          (
+            session.camera.id,
+            session.useMainStream,
+            session.starts,
+            session.released,
+            session.status.value,
+          ),
+        find.byType(MonitorCameraTile).evaluate().length,
+        metrics.ticking == enabled,
+      ];
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump();
+      expect(metrics.ticking, isFalse);
+      expect(records.isEmpty, !enabled);
+      final encoded = records.toString();
+      for (final session in monitor.sessions) {
+        expect(encoded.contains(session.camera.id), isFalse);
+        expect(encoded.contains(session.camera.host), isFalse);
+      }
+      return observed;
+    }
+
+    final off = await observe(enabled: false);
+    final on = await observe(enabled: true);
+    expect(on, off);
+  });
+
   testWidgets('simple monitor changes cells and upgrades focused stream', (
     tester,
   ) async {

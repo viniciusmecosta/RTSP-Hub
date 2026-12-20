@@ -11,6 +11,7 @@ import '../../../app/state/app_store.dart';
 import '../../../features/camera_catalog/domain/camera_device.dart';
 import '../../camera_catalog/presentation/camera_picker.dart';
 import '../../../features/layouts/domain/layout_preset.dart';
+import '../application/diagnostics/session_metrics.dart';
 import '../application/rtsp_session.dart';
 import '../application/rtsp_connection_coordinator.dart';
 import '../domain/stream_selection_policy.dart';
@@ -37,6 +38,7 @@ class MonitorPage extends StatefulWidget {
     this.onOpenLayouts,
     this.sessionFactory = RtspSession.new,
     this.now = DateTime.now,
+    this.metricsFactory = SessionMetrics.fromEnvironment,
     super.key,
   });
 
@@ -45,6 +47,7 @@ class MonitorPage extends StatefulWidget {
   final VoidCallback? onOpenLayouts;
   final MonitorSessionFactory sessionFactory;
   final DateTime Function() now;
+  final SessionMetrics Function() metricsFactory;
 
   @override
   State<MonitorPage> createState() => _MonitorPageState();
@@ -54,6 +57,7 @@ class _MonitorPageState extends State<MonitorPage> with WidgetsBindingObserver {
   final Map<String, RtspSession> _sessions = {};
   final Set<String> _snapshotAttempts = {};
   final _connections = RtspConnectionCoordinator();
+  late final SessionMetrics _metrics;
   final _toolbarFocus = FocusNode(
     debugLabel: 'Monitor toolbar',
     skipTraversal: true,
@@ -79,6 +83,7 @@ class _MonitorPageState extends State<MonitorPage> with WidgetsBindingObserver {
   @override
   void initState() {
     super.initState();
+    _metrics = widget.metricsFactory();
     WidgetsBinding.instance.addObserver(this);
     _lastInteraction = widget.now();
     _controlsVisible.addListener(_syncSystemUiMode);
@@ -149,6 +154,7 @@ class _MonitorPageState extends State<MonitorPage> with WidgetsBindingObserver {
     unawaited(_releaseSessions(_sessions.values.toList()));
     _sessions.clear();
     _connections.dispose();
+    _metrics.dispose();
     super.dispose();
   }
 
@@ -265,6 +271,7 @@ class _MonitorPageState extends State<MonitorPage> with WidgetsBindingObserver {
         connectionPriority: _focusedCameraId == id ? 10 : 0,
       );
       _sessions[id] = session;
+      session.attachMetrics(_metrics.track());
       unawaited(
         session.setBackground(
           _focusedCameraId != null && _focusedCameraId != id,

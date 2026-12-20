@@ -1,0 +1,554 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io' show ProcessInfo;
+
+import 'package:flutter/foundation.dart';
+import 'package:flutter/scheduler.dart';
+
+abstract final class SessionDiagnosticsFlag {
+  static const enabled = bool.fromEnvironment('RTSP_DIAGNOSTICS');
+  static const scenario = String.fromEnvironment(
+    'RTSP_DIAGNOSTICS_SCENARIO',
+    defaultValue: 'unspecified',
+  );
+}
+
+sealed class MetricValue<T extends Object> {
+  const MetricValue();
+
+  Object get encoded;
+
+  MetricValue<R> map<R extends Object>(R? Function(T value) transform) =>
+      switch (this) {
+        MetricKnown<T>(:final value) => switch (transform(value)) {
+          final R mapped => MetricKnown(mapped),
+          null => MetricUnavailable<R>(),
+        },
+        MetricUnknown<T>() => MetricUnknown<R>(),
+        MetricUnavailable<T>() => MetricUnavailable<R>(),
+      };
+}
+
+final class MetricKnown<T extends Object> extends MetricValue<T> {
+  const MetricKnown(this.value);
+
+  final T value;
+
+  @override
+  Object get encoded => value;
+
+  @override
+  bool operator ==(Object other) =>
+      other is MetricKnown<T> && other.value == value;
+
+  @override
+  int get hashCode => value.hashCode;
+}
+
+final class MetricUnknown<T extends Object> extends MetricValue<T> {
+  const MetricUnknown();
+
+  @override
+  Object get encoded => 'unknown';
+
+  @override
+  bool operator ==(Object other) => other is MetricUnknown<T>;
+
+  @override
+  int get hashCode => 1;
+}
+
+final class MetricUnavailable<T extends Object> extends MetricValue<T> {
+  const MetricUnavailable();
+
+  @override
+  Object get encoded => 'unavailable';
+
+  @override
+  bool operator ==(Object other) => other is MetricUnavailable<T>;
+
+  @override
+  int get hashCode => 2;
+}
+
+enum SessionPhase { idle, queued, preparing, opening, live }
+
+enum SessionEndReason { pause, failure, dispose }
+
+enum TextureBasis { inferred, requested }
+
+class SessionProbe {
+  const SessionProbe({
+    required this.generation,
+    required this.active,
+    required this.reconnects,
+    this.inputWidth = const MetricUnknown(),
+    this.inputHeight = const MetricUnknown(),
+    this.decoder = const MetricUnknown(),
+    this.decodeDrops = const MetricUnknown(),
+    this.renderDrops = const MetricUnknown(),
+  });
+
+  final int generation;
+  final bool active;
+  final int reconnects;
+  final MetricValue<int> inputWidth;
+  final MetricValue<int> inputHeight;
+  final MetricValue<String> decoder;
+  final MetricValue<int> decodeDrops;
+  final MetricValue<int> renderDrops;
+}
+
+typedef MetricsClock = int Function();
+typedef MetricsSink = void Function(Map<String, Object> record);
+typedef TimingsRegistrar = void Function(TimingsCallback callback);
+
+class FrameTimingWindow {
+  FrameTimingWindow({this.capacity = 1200});
+
+  final int capacity;
+  final _build = <int>[];
+  final _raster = <int>[];
+
+  int get length => _build.length;
+
+  void add({required int buildMicros, required int rasterMicros}) {
+    if (_build.length >= capacity) return;
+    _build.add(buildMicros);
+    _raster.add(rasterMicros);
+  }
+
+  Map<String, Object> drain() {
+    final summary = <String, Object>{
+      'frames': _build.length,
+      'ui_p50_ms': _percentile(_build, 0.50),
+      'ui_p95_ms': _percentile(_build, 0.95),
+      'raster_p50_ms': _percentile(_raster, 0.50),
+      'raster_p95_ms': _percentile(_raster, 0.95),
+    };
+    _build.clear();
+    _raster.clear();
+    return summary;
+  }
+
+  static Object _percentile(List<int> micros, double rank) {
+    if (micros.isEmpty) return const MetricUnknown<double>().encoded;
+    final sorted = [...micros]..sort();
+    final index = ((rank * sorted.length).ceil() - 1).clamp(
+      0,
+      sorted.length - 1,
+    );
+    return sorted[index] / 1000;
+  }
+}
+
+class SessionMetrics {
+  SessionMetrics({
+    required this.enabled,
+    this.scenario = 'unspecified',
+    this.minInterval = const Duration(seconds: 1),
+    MetricsClock? clock,
+    MetricsSink? sink,
+    TimingsRegistrar? addTimings,
+    this._removeTimings,
+    int? Function()? residentBytes,
+  }) : epoch = ++_epochs,
+       _clock = clock ?? _monotonicClock(),
+       _sink = sink ?? _debugSink,
+       _residentBytes = residentBytes ?? _currentRss {
+    if (!enabled) return;
+    (addTimings ?? SchedulerBinding.instance.addTimingsCallback)(_onTimings);
+  }
+
+  factory SessionMetrics.fromEnvironment() => SessionMetrics(
+    enabled: SessionDiagnosticsFlag.enabled,
+    scenario: SessionDiagnosticsFlag.scenario,
+  );
+
+  static const variant = 'legacy';
+  static int _epochs = 0;
+
+  final bool enabled;
+  final String scenario;
+  final Duration minInterval;
+  final int epoch;
+  final MetricsClock _clock;
+  final MetricsSink _sink;
+  final TimingsRegistrar? _removeTimings;
+  final int? Function() _residentBytes;
+  final _tracks = <_ActiveTrack>[];
+  final _frames = FrameTimingWindow();
+  Timer? _ticker;
+  int _nextSessionId = 0;
+  int? _lastProcessAt;
+  bool _disposed = false;
+
+  int get preparing =>
+      _tracks.where((track) => track.phase == SessionPhase.preparing).length;
+
+  int get opening =>
+      _tracks.where((track) => track.phase == SessionPhase.opening).length;
+
+  bool get ticking => _ticker?.isActive ?? false;
+
+  SessionMetricsTrack track() {
+    if (!enabled || _disposed) return SessionMetricsTrack.disabled;
+    final track = _ActiveTrack(this, ++_nextSessionId);
+    _tracks.add(track);
+    _syncTicker();
+    return track;
+  }
+
+  void dispose() {
+    if (_disposed) return;
+    _disposed = true;
+    _ticker?.cancel();
+    _ticker = null;
+    _tracks.clear();
+    if (!enabled) return;
+    (_removeTimings ?? SchedulerBinding.instance.removeTimingsCallback)(
+      _onTimings,
+    );
+  }
+
+  void sampleProcess() {
+    if (!enabled || _disposed) return;
+    final now = _clock();
+    final last = _lastProcessAt;
+    if (last != null && now - last < minInterval.inMilliseconds) return;
+    _lastProcessAt = now;
+    final rss = _residentBytes();
+    _emit({
+      'kind': 'process',
+      't_ms': now,
+      'epoch': epoch,
+      'variant': variant,
+      'scenario': scenario,
+      'sessions': _tracks.length,
+      'preparing': preparing,
+      'opening': opening,
+      'cpu_pct': const MetricUnavailable<double>().encoded,
+      'gpu_pct': const MetricUnavailable<double>().encoded,
+      'rss_mib': rss == null
+          ? const MetricUnavailable<double>().encoded
+          : rss / (1024 * 1024),
+      ..._frames.drain(),
+    });
+  }
+
+  void _onTimings(List<FrameTiming> timings) {
+    if (_disposed) return;
+    for (final timing in timings) {
+      _frames.add(
+        buildMicros: timing.buildDuration.inMicroseconds,
+        rasterMicros: timing.rasterDuration.inMicroseconds,
+      );
+    }
+  }
+
+  void _syncTicker() {
+    if (_disposed || _tracks.isEmpty) {
+      _ticker?.cancel();
+      _ticker = null;
+      return;
+    }
+    _ticker ??= Timer.periodic(minInterval, (_) => _tick());
+  }
+
+  void _tick() {
+    sampleProcess();
+    for (final track in _tracks.toList()) {
+      track._runSampler();
+    }
+  }
+
+  void _remove(_ActiveTrack track) {
+    _tracks.remove(track);
+    _syncTicker();
+  }
+
+  void _emit(Map<String, Object> record) {
+    if (_disposed) return;
+    _sink(record);
+  }
+
+  Map<String, Object> _header(String kind, int now, int sessionId) => {
+    'kind': kind,
+    't_ms': now,
+    'epoch': epoch,
+    'session_id': sessionId,
+    'variant': variant,
+    'scenario': scenario,
+  };
+
+  static MetricsClock _monotonicClock() {
+    final watch = Stopwatch()..start();
+    return () => watch.elapsedMilliseconds;
+  }
+
+  static void _debugSink(Map<String, Object> record) {
+    debugPrint('rtsp-metrics ${jsonEncode(record)}');
+  }
+
+  static int? _currentRss() {
+    if (kIsWeb) return null;
+    try {
+      return ProcessInfo.currentRss;
+    } on Object {
+      return null;
+    }
+  }
+}
+
+class SessionMetricsTrack {
+  const SessionMetricsTrack._();
+
+  static const disabled = SessionMetricsTrack._();
+
+  bool get enabled => false;
+
+  void bindSampler(Future<void> Function() sampler) {}
+
+  void requested(int generation) {}
+
+  void admitted(int generation) {}
+
+  void opening(int generation) {}
+
+  void playing(int generation) {}
+
+  void frameSignal(int generation) {}
+
+  void ready(int generation, {int? inputWidth, int? inputHeight}) {}
+
+  void textureSized(
+    int generation, {
+    required int width,
+    required int height,
+  }) {}
+
+  void ended(SessionEndReason reason) {}
+
+  void sample(SessionProbe probe) {}
+
+  void close() {}
+}
+
+class _ActiveTrack extends SessionMetricsTrack {
+  _ActiveTrack(this._hub, this.sessionId) : super._();
+
+  final SessionMetrics _hub;
+  final int sessionId;
+  SessionPhase phase = SessionPhase.idle;
+  Future<void> Function()? _sampler;
+  bool _sampling = false;
+  bool _closed = false;
+  int _generation = 0;
+  int? _requestAt;
+  int? _admitAt;
+  int? _lastSampleAt;
+  int? _textureWidth;
+  int? _textureHeight;
+  TextureBasis? _textureBasis;
+  int? _dropsGeneration;
+  int? _decodeBase;
+  int? _renderBase;
+
+  @override
+  bool get enabled => !_closed;
+
+  @override
+  void bindSampler(Future<void> Function() sampler) => _sampler = sampler;
+
+  @override
+  void requested(int generation) {
+    if (_closed) return;
+    _generation = generation;
+    _requestAt = _hub._clock();
+    _admitAt = null;
+    _textureWidth = null;
+    _textureHeight = null;
+    _textureBasis = null;
+    _transition(SessionPhase.queued, 'request');
+  }
+
+  @override
+  void admitted(int generation) {
+    if (!_current(generation, SessionPhase.queued)) return;
+    _admitAt = _hub._clock();
+    _transition(SessionPhase.preparing, 'admit');
+  }
+
+  @override
+  void opening(int generation) {
+    if (!_current(generation, SessionPhase.preparing)) return;
+    _transition(SessionPhase.opening, 'open');
+  }
+
+  @override
+  void playing(int generation) {
+    if (_closed || generation != _generation) return;
+    _event('playing');
+  }
+
+  @override
+  void frameSignal(int generation) {
+    if (!_current(generation, SessionPhase.opening)) return;
+    _event('frame_signal');
+  }
+
+  @override
+  void ready(int generation, {int? inputWidth, int? inputHeight}) {
+    if (!_current(generation, SessionPhase.opening)) return;
+    if (inputWidth != null && inputHeight != null) {
+      _textureWidth = inputWidth;
+      _textureHeight = inputHeight;
+      _textureBasis = TextureBasis.inferred;
+    }
+    _transition(
+      SessionPhase.live,
+      'ready',
+      extra: {
+        'input_w': _dimension(inputWidth),
+        'input_h': _dimension(inputHeight),
+      },
+    );
+  }
+
+  @override
+  void textureSized(
+    int generation, {
+    required int width,
+    required int height,
+  }) {
+    if (!_current(generation, SessionPhase.live)) return;
+    if (_textureBasis == TextureBasis.requested &&
+        _textureWidth == width &&
+        _textureHeight == height) {
+      return;
+    }
+    _textureWidth = width;
+    _textureHeight = height;
+    _textureBasis = TextureBasis.requested;
+    _event('texture', extra: _texture());
+  }
+
+  @override
+  void ended(SessionEndReason reason) {
+    if (_closed || phase == SessionPhase.idle) return;
+    _transition(SessionPhase.idle, 'ended', extra: {'reason': reason.name});
+  }
+
+  @override
+  void sample(SessionProbe probe) {
+    if (_closed) return;
+    final now = _hub._clock();
+    final last = _lastSampleAt;
+    if (last != null && now - last < _hub.minInterval.inMilliseconds) return;
+    _lastSampleAt = now;
+    if (_dropsGeneration != probe.generation) {
+      _dropsGeneration = probe.generation;
+      _decodeBase = null;
+      _renderBase = null;
+    }
+    final decode = _delta(probe.decodeDrops, _decodeBase);
+    _decodeBase = decode.base;
+    final render = _delta(probe.renderDrops, _renderBase);
+    _renderBase = render.base;
+    final requestAt = _requestAt;
+    final admitAt = _admitAt;
+    final current = probe.generation == _generation;
+    _hub._emit({
+      ..._hub._header('session', now, sessionId),
+      'generation': probe.generation,
+      'active': probe.active,
+      'input_w': probe.inputWidth.encoded,
+      'input_h': probe.inputHeight.encoded,
+      ...current
+          ? _texture()
+          : {
+              'texture_w': const MetricUnknown<int>().encoded,
+              'texture_h': const MetricUnknown<int>().encoded,
+              'texture_basis': const MetricUnknown<String>().encoded,
+            },
+      'decoder': probe.decoder.encoded,
+      'renderer': const MetricUnavailable<String>().encoded,
+      'queue_ms': current && requestAt != null && admitAt != null
+          ? admitAt - requestAt
+          : const MetricUnknown<int>().encoded,
+      'drops_decode': decode.value.encoded,
+      'drops_render': render.value.encoded,
+      'fps_presented': const MetricUnavailable<double>().encoded,
+      'reconnects': probe.reconnects,
+    });
+  }
+
+  @override
+  void close() {
+    if (_closed) return;
+    ended(SessionEndReason.dispose);
+    _closed = true;
+    _sampler = null;
+    _hub._remove(this);
+  }
+
+  void _runSampler() {
+    final sampler = _sampler;
+    if (_closed || _sampling || sampler == null) return;
+    _sampling = true;
+    unawaited(
+      sampler().catchError((Object _) {}).whenComplete(() => _sampling = false),
+    );
+  }
+
+  bool _current(int generation, SessionPhase expected) =>
+      !_closed && generation == _generation && phase == expected;
+
+  void _transition(
+    SessionPhase next,
+    String name, {
+    Map<String, Object> extra = const {},
+  }) {
+    phase = next;
+    _event(name, extra: extra);
+  }
+
+  void _event(String name, {Map<String, Object> extra = const {}}) {
+    final now = _hub._clock();
+    final requestAt = _requestAt;
+    _hub._emit({
+      ..._hub._header('phase', now, sessionId),
+      'generation': _generation,
+      'phase': name,
+      'since_request_ms': requestAt == null
+          ? const MetricUnknown<int>().encoded
+          : now - requestAt,
+      'preparing': _hub.preparing,
+      'opening': _hub.opening,
+      ...extra,
+    });
+  }
+
+  Map<String, Object> _texture() => {
+    'texture_w': _dimension(_textureWidth),
+    'texture_h': _dimension(_textureHeight),
+    'texture_basis':
+        _textureBasis?.name ?? const MetricUnknown<String>().encoded,
+  };
+
+  static Object _dimension(int? value) =>
+      value == null || value <= 0 ? const MetricUnknown<int>().encoded : value;
+
+  static ({MetricValue<int> value, int? base}) _delta(
+    MetricValue<int> counter,
+    int? base,
+  ) => switch (counter) {
+    MetricKnown<int>(:final value) => (
+      value: base == null || value < base
+          ? const MetricUnknown<int>()
+          : MetricKnown(value - base),
+      base: value,
+    ),
+    _ => (value: counter, base: null),
+  };
+}

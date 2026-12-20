@@ -16,6 +16,7 @@ import '../domain/rtsp_live_tuning.dart';
 import '../domain/rtsp_render_size.dart';
 import '../domain/rtsp_stream_uri.dart';
 import '../domain/rtsp_playback_health.dart';
+import 'diagnostics/session_metrics.dart';
 import 'rtsp_connection_coordinator.dart';
 import 'rtsp_decode_budget.dart';
 
@@ -110,6 +111,7 @@ class RtspSession extends ChangeNotifier {
   final _latencyGuard = RtspLatencyGuard();
   Size? _renderBox;
   RtspRenderSize? _renderSize;
+  SessionMetricsTrack _metrics = SessionMetricsTrack.disabled;
 
   static bool hasRenderableFrame({
     required Rect? videoRect,
@@ -134,6 +136,12 @@ class RtspSession extends ChangeNotifier {
   String? get hardwareDecoder => _hardwareDecoder;
   int? get droppedFrames => _droppedFrames;
   bool get isBackground => _background;
+
+  void attachMetrics(SessionMetricsTrack metrics) {
+    if (_disposed) return;
+    _metrics = metrics;
+    metrics.bindSampler(_sampleMetrics);
+  }
 
   Future<void> setBackground(bool background) {
     if (_disposed) return Future.value();
@@ -241,6 +249,7 @@ class RtspSession extends ChangeNotifier {
     _droppedFrames = null;
     _lastDecodeError = null;
     final generation = ++_generation;
+    _metrics.requested(generation);
     final started = Stopwatch();
     RtspConnectionLease? lease;
     status.value = _failures == 0
@@ -261,6 +270,7 @@ class RtspSession extends ChangeNotifier {
         if (identical(_connectionTicket, ticket)) _connectionTicket = null;
         if (lease == null || generation != _generation || _disposed) return;
       }
+      _metrics.admitted(generation);
       started.start();
       MediaKit.ensureInitialized();
       final player = Player(
@@ -336,6 +346,7 @@ class RtspSession extends ChangeNotifier {
       _playingSubscription = player.stream.playing.listen((playing) {
         if (generation != _generation || _disposed) return;
         if (playing) {
+          _metrics.playing(generation);
           status.value = CameraPlaybackStatus.playing;
           error.value = null;
         }
@@ -347,6 +358,7 @@ class RtspSession extends ChangeNotifier {
       }
       lease?.release();
       lease = null;
+      _metrics.opening(generation);
       await player
           .open(Media(_streamUri.toString()), play: true)
           .timeout(firstFrameTimeout);
@@ -368,6 +380,11 @@ class RtspSession extends ChangeNotifier {
         _failures = 0;
         _health.begin(_healthClock.elapsed);
         firstFrameRendered.value = true;
+        _metrics.ready(
+          generation,
+          inputWidth: player.state.width,
+          inputHeight: player.state.height,
+        );
         status.value = CameraPlaybackStatus.playing;
         error.value = null;
         notifyListeners();
@@ -398,6 +415,7 @@ class RtspSession extends ChangeNotifier {
   ) async {
     await controller.waitUntilFirstFrameRendered;
     if (generation != _generation || _disposed) return;
+    _metrics.frameSignal(generation);
     bool isReady() => hasRenderableFrame(
       videoRect: controller.rect.value,
       videoWidth: player.state.width,
@@ -517,6 +535,11 @@ class RtspSession extends ChangeNotifier {
     if (target == current) return;
     if (target != null && target.closeTo(current)) return;
     _renderSize = target;
+    _metrics.textureSized(
+      _generation,
+      width: target?.width ?? videoWidth,
+      height: target?.height ?? videoHeight,
+    );
     unawaited(
       controller
           .setSize(width: target?.width, height: target?.height)
@@ -553,6 +576,7 @@ class RtspSession extends ChangeNotifier {
   Future<void> pause() async {
     if (_disposed) return;
     ++_generation;
+    _metrics.ended(SessionEndReason.pause);
     _connectionTicket?.cancel();
     _connectionTicket = null;
     _retryTimer?.cancel();
@@ -585,6 +609,7 @@ class RtspSession extends ChangeNotifier {
 
   Future<void> _disposeSession() async {
     _disposed = true;
+    _metrics.close();
     _decodeBudget?.dispose();
     _decodeBudget = null;
     ++_generation;
@@ -609,6 +634,51 @@ class RtspSession extends ChangeNotifier {
     dispose();
   }
 
+  Future<void> _sampleMetrics() async {
+    final metrics = _metrics;
+    if (!metrics.enabled || _disposed) return;
+    final generation = _generation;
+    final player = _player;
+    final live = firstFrameRendered.value;
+    final backend = player?.platform;
+    Future<MetricValue<String>> property(String name) async {
+      if (player == null || !live) return const MetricUnknown();
+      if (backend is! NativePlayer) return const MetricUnavailable();
+      try {
+        final value = await backend
+            .getProperty(name)
+            .timeout(const Duration(milliseconds: 750));
+        return value.isEmpty ? const MetricUnavailable() : MetricKnown(value);
+      } on Object {
+        return const MetricUnavailable();
+      }
+    }
+
+    final decoder = await property('hwdec-current');
+    final decodeDrops = await property('decoder-frame-drop-count');
+    final renderDrops = await property('frame-drop-count');
+    if (_disposed || generation != _generation || !identical(_player, player)) {
+      return;
+    }
+    MetricValue<int> dimension(int? value) => !live
+        ? const MetricUnknown()
+        : value == null || value <= 0
+        ? const MetricUnavailable()
+        : MetricKnown(value);
+    metrics.sample(
+      SessionProbe(
+        generation: generation,
+        active: live,
+        reconnects: _totalReconnectAttempts,
+        inputWidth: dimension(player?.state.width),
+        inputHeight: dimension(player?.state.height),
+        decoder: decoder,
+        decodeDrops: decodeDrops.map(int.tryParse),
+        renderDrops: renderDrops.map(int.tryParse),
+      ),
+    );
+  }
+
   Uri get _streamUri {
     final stream = camera.playbackStream(useMainStream: useMainStream);
     return RtspStreamUri.build(
@@ -622,6 +692,7 @@ class RtspSession extends ChangeNotifier {
 
   void _markFailure(String message, {bool retry = true}) {
     ++_generation;
+    _metrics.ended(SessionEndReason.failure);
     _decodeBudget?.dispose();
     _decodeBudget = null;
     _connectionTicket?.cancel();
