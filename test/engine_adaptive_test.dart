@@ -14,6 +14,7 @@ import 'package:rtsp_hub/features/camera_catalog/domain/camera_device.dart';
 import 'package:rtsp_hub/features/monitor/application/diagnostics/session_metrics.dart';
 import 'package:rtsp_hub/features/monitor/application/engine/bridge/engine_bridge.dart';
 import 'package:rtsp_hub/features/monitor/application/engine/bridge/engine_envelope.dart';
+import 'package:rtsp_hub/features/monitor/application/engine/bridge/engine_event_queue.dart';
 import 'package:rtsp_hub/features/monitor/application/engine/engine_diagnostics.dart';
 import 'package:rtsp_hub/features/monitor/application/engine/engine_flags.dart';
 import 'package:rtsp_hub/features/monitor/application/engine/legacy_player_factory.dart';
@@ -1759,11 +1760,155 @@ void main() {
         final session = controller.sessionFor('c1')!;
         expect(session.hardwareDecoder, 'vaapi');
         expect(session.droppedFrames, 3);
+
         controller.dispose();
         async.flushMicrotasks();
       });
     },
   );
+
+  test(
+    'delayed default budget effect does not clear background after refocus',
+    () {
+      fakeAsync((async) {
+        final specs = {
+          'c1': _CameraSpec('c1')..supportsDiagnostics = false,
+          'c2': _CameraSpec('c2'),
+        };
+        int clock() => async.elapsed.inMilliseconds;
+        late _DelayedOutputBridge delayedBridge;
+        final controller = MonitorController(
+          flags: const EngineFlags(
+            engine: EngineMode.rust,
+            adaptive: true,
+            openCap: true,
+          ),
+          sizedTextures: true,
+          clock: clock,
+          fallbackLatch: EngineFallbackLatch(),
+          bridgeFactory: ({required clock, required latch}) => delayedBridge =
+              _DelayedOutputBridge(SyncEngineBridge(clock: clock)),
+          playbackBuilder:
+              ({
+                required resolveStream,
+                required bufferSize,
+                required timeout,
+              }) {
+                final uri = resolveStream();
+                final id = uri.pathSegments[1];
+                return _FakePlaybackAdapter(
+                  spec: specs[id]!,
+                  uri: uri,
+                  clock: clock,
+                );
+              },
+        );
+        controller.syncLayout(_layoutIntent(specs));
+        async.elapse(const Duration(seconds: 6));
+
+        final spec2 = specs['c2']!;
+        controller.updateFocus('c1');
+        async.flushMicrotasks();
+        expect(spec2.skipFrames.last, 'nonref');
+        expect(controller.sessionFor('c2')!.isBackground, isTrue);
+
+        delayedBridge.holdNextNormalBudget = true;
+        controller.updateFocus(null);
+        async.flushMicrotasks();
+        expect(delayedBridge.held.length, 1);
+
+        controller.updateFocus('c1');
+        expect(controller.sessionFor('c2')!.isBackground, isTrue);
+
+        delayedBridge.releaseHeld();
+        expect(controller.sessionFor('c2')!.isBackground, isTrue);
+
+        async.flushMicrotasks();
+        expect(controller.sessionFor('c2')!.isBackground, isTrue);
+        expect(spec2.skipFrames.last, 'nonref');
+
+        final probesBefore = spec2.probeMetricsCalls;
+        for (var i = 0; i < 6; i++) {
+          spec2.decodeDrops += 25;
+          async.elapse(const Duration(seconds: 5));
+        }
+        expect(spec2.probeMetricsCalls, probesBefore);
+        expect(controller.adaptiveStep, EngineAdaptiveStep.none);
+
+        controller.updateFocus(null);
+        async.flushMicrotasks();
+        expect(controller.sessionFor('c2')!.isBackground, isFalse);
+        expect(spec2.skipFrames.last, 'default');
+
+        for (var i = 0; i < 8; i++) {
+          spec2.decodeDrops += 25;
+          async.elapse(const Duration(seconds: 5));
+        }
+        expect(controller.adaptiveStep, isNot(EngineAdaptiveStep.none));
+
+        controller.dispose();
+        async.flushMicrotasks();
+      });
+    },
+  );
+}
+
+final class _DelayedOutputBridge implements EngineBridge {
+  _DelayedOutputBridge(this._inner) {
+    _sub = _inner.outputs.listen((output) {
+      if (holdNextNormalBudget &&
+          output.effects.any(
+            (effect) =>
+                effect is SetDecodeBudgetEffect &&
+                effect.skipFrame == EngineSkipFrame.normal,
+          )) {
+        holdNextNormalBudget = false;
+        held.add(output);
+      } else {
+        _outputs.add(output);
+      }
+    });
+  }
+
+  final SyncEngineBridge _inner;
+  late final StreamSubscription<EngineStepOutput> _sub;
+  final _outputs = StreamController<EngineStepOutput>.broadcast(sync: true);
+  final held = <EngineStepOutput>[];
+  bool holdNextNormalBudget = false;
+
+  void releaseHeld() {
+    final pending = List<EngineStepOutput>.of(held);
+    held.clear();
+    for (final output in pending) {
+      _outputs.add(output);
+    }
+  }
+
+  @override
+  EngineBridgeState get state => _inner.state;
+
+  @override
+  EngineBridgeFailure? get failure => _inner.failure;
+
+  @override
+  Stream<EngineStepOutput> get outputs => _outputs.stream;
+
+  @override
+  Stream<EngineBridgeFailure> get failures => _inner.failures;
+
+  @override
+  Future<EngineBridgeFailure?> start(EngineConfig config) =>
+      _inner.start(config);
+
+  @override
+  EngineAdmission submit(EngineEvent event) => _inner.submit(event);
+
+  @override
+  Future<void> shutdown() async {
+    await _sub.cancel();
+    await _outputs.close();
+    await _inner.shutdown();
+  }
 }
 
 final class _ScreenshotPlayerStream extends Fake implements PlayerStream {

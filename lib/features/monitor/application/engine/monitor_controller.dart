@@ -1234,14 +1234,14 @@ final class MonitorController {
     final attempt = _attempts[key];
     final playback = attempt?.playback;
     if (attempt == null || attempt.closed || playback == null) return;
-    final background =
-        effect.skipFrame != EngineSkipFrame.normal &&
-        _isBackgroundInIntent(attempt.cameraId);
+    final effectBackground = effect.skipFrame != EngineSkipFrame.normal;
     attempt.resetDropTracking();
-    _sourcesById[attempt.source]?.lastBackground = background;
-    final engine = _rustEngines[attempt.cameraId];
-    if (engine != null && !engine.disposed) {
-      engine.setBackgroundFromEngine(background);
+    if (effectBackground == _isBackgroundInIntent(attempt.cameraId)) {
+      _sourcesById[attempt.source]?.lastBackground = effectBackground;
+      final engine = _rustEngines[attempt.cameraId];
+      if (engine != null && !engine.disposed) {
+        engine.setBackgroundFromEngine(effectBackground);
+      }
     }
     unawaited(
       playback
