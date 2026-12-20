@@ -49,7 +49,16 @@ class EngineFlags {
     );
   }
 
-  static final current = EngineFlags.parse(
+  static const emergencyLegacy = EngineFlags(
+    texture: TextureMode.legacy,
+    windowsQueue: WindowsQueueMode.legacy,
+    engine: EngineMode.legacy,
+    adaptive: false,
+    openCap: false,
+    deferThumbnails: false,
+  );
+
+  static EngineFlags current = EngineFlags.parse(
     texture: const String.fromEnvironment('RTSP_TEXTURE'),
     windowsQueue: const String.fromEnvironment('RTSP_WIN_QUEUE'),
     engine: const String.fromEnvironment('RTSP_ENGINE'),

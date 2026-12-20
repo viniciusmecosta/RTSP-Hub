@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io' show Platform;
 import 'dart:math';
 import 'dart:ui' as ui;
 
@@ -11,6 +12,7 @@ import '../../../app/state/app_store.dart';
 import '../../../features/camera_catalog/domain/camera_device.dart';
 import '../../camera_catalog/presentation/camera_picker.dart';
 import '../../../features/layouts/domain/layout_preset.dart';
+import '../../settings/application/engine_diagnostics_source.dart';
 import '../application/diagnostics/session_metrics.dart';
 import '../application/engine/bridge/engine_bridge.dart';
 import '../application/engine/bridge/engine_envelope.dart';
@@ -21,6 +23,7 @@ import '../application/engine/monitor_controller.dart';
 import '../application/engine/shadow_monitor.dart';
 import '../application/rtsp_session.dart';
 import '../application/rtsp_connection_coordinator.dart';
+import '../domain/rtsp_live_tuning.dart';
 import '../domain/stream_selection_policy.dart';
 import '../domain/monitor_paging_policy.dart';
 import '../../../shared/platform/device_environment.dart';
@@ -105,6 +108,7 @@ class _MonitorPageState extends State<MonitorPage> with WidgetsBindingObserver {
   bool _appActive = true;
   bool _refreshingDiagnostics = false;
   bool _inDependencies = false;
+  Object? _feedToken;
 
   @override
   void initState() {
@@ -156,10 +160,36 @@ class _MonitorPageState extends State<MonitorPage> with WidgetsBindingObserver {
       onSessionsChanged: _onSessionsChanged,
       onDiagnosticsChanged: widget.onDiagnostics,
     );
+    _feedToken = EngineDiagnosticsFeed.instance.attach(
+      peek: _metricsSample,
+      refresh: _controller.refreshDiagnostics,
+    );
     WidgetsBinding.instance.addObserver(this);
     _lastInteraction = widget.now();
     _controlsVisible.addListener(_syncSystemUiMode);
     _syncSystemUiMode();
+  }
+
+  MonitorMetricsSample _metricsSample() {
+    final sessions = _controller.sessions.values.toList();
+    final coordinator = _controller.connectionCoordinator;
+    return MonitorMetricsSample.aggregate(
+      engine: _controller.diagnostics.value,
+      hardwareDecoders: [for (final item in sessions) item.hardwareDecoder],
+      nominalFps: [for (final item in sessions) item.currentFramesPerSecond],
+      droppedFrames: [for (final item in sessions) item.droppedFrames],
+      sessions: sessions.length,
+      reconnecting: sessions
+          .where(
+            (item) => item.status.value == CameraPlaybackStatus.reconnecting,
+          )
+          .length,
+      openingConnections: coordinator.openingConnections,
+      queuedOpens: coordinator.queuedOpens,
+      renderer: !kIsWeb && RtspLiveTuning.softwareVideo(Platform.environment)
+          ? 'software'
+          : null,
+    );
   }
 
   void _onSessionsChanged() {
@@ -233,6 +263,9 @@ class _MonitorPageState extends State<MonitorPage> with WidgetsBindingObserver {
 
   @override
   void dispose() {
+    if (_feedToken case final token?) {
+      EngineDiagnosticsFeed.instance.detach(token);
+    }
     WidgetsBinding.instance.removeObserver(this);
     _controlsTimer?.cancel();
     _diagnosticTimer?.cancel();
