@@ -124,6 +124,20 @@ VideoOutput::~VideoOutput() {
   callbacks_->owner = nullptr;
   callbacks_->diagnostics->Update([](auto& stats) { stats.destroying = true; });
   auto promise = std::promise<void>();
+  auto release = [&]() {
+    std::lock_guard<std::mutex> lock(callbacks_->textures_mutex);
+    texture_variants_.clear();
+    // H/W
+    textures_.clear();
+    // S/W
+    pixel_buffer_textures_.clear();
+    // Free (call destructor) |ANGLESurfaceManager| through the thread
+    // pool. This will ensure synchronized EGL or ANGLE usage & won't
+    // conflict with |Render| or |CheckAndResize| of other
+    // |VideoOutput|s.
+    surface_manager_.reset(nullptr);
+    promise.set_value();
+  };
   if (texture_id_) {
     registrar_->texture_registrar()->UnregisterTexture(
         texture_id_, [&, texture_id = texture_id_]() {
@@ -137,23 +151,13 @@ VideoOutput::~VideoOutput() {
                       << std::endl;
             std::cout << "VideoOutput::~VideoOutput: "
                       << reinterpret_cast<int64_t>(handle_) << std::endl;
-            std::lock_guard<std::mutex> lock(callbacks_->textures_mutex);
-            texture_variants_.clear();
-            // H/W
-            textures_.clear();
-            // S/W
-            pixel_buffer_textures_.clear();
-            // Free (call destructor) |ANGLESurfaceManager| through the thread
-            // pool. This will ensure synchronized EGL or ANGLE usage & won't
-            // conflict with |Render| or |CheckAndResize| of other
-            // |VideoOutput|s.
-            surface_manager_.reset(nullptr);
-            promise.set_value();
+            release();
           });
         });
   } else {
     callbacks_->diagnostics->Update(
         [](auto& stats) { stats.destroy_without_texture = true; });
+    thread_pool_ref_->Post(release);
   }
 
   promise.get_future().wait();
