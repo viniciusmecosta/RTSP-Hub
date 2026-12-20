@@ -28,17 +28,26 @@
 #include "thread_pool.h"
 #include "video_output_size.h"
 
+enum class VideoOutputQueueMode {
+  kLegacy,
+  kLatest,
+};
+
 typedef struct _VideoOutputConfiguration {
   std::optional<int64_t> width;
   std::optional<int64_t> height;
   bool enable_hardware_acceleration;
+  std::optional<VideoOutputQueueMode> queue_mode;
 
-  _VideoOutputConfiguration(std::optional<int64_t> width = std::nullopt,
-                            std::optional<int64_t> height = std::nullopt,
-                            bool enable_hardware_acceleration = true)
+  _VideoOutputConfiguration(
+      std::optional<int64_t> width = std::nullopt,
+      std::optional<int64_t> height = std::nullopt,
+      bool enable_hardware_acceleration = true,
+      std::optional<VideoOutputQueueMode> queue_mode = std::nullopt)
       : width(width),
         height(height),
-        enable_hardware_acceleration(enable_hardware_acceleration) {}
+        enable_hardware_acceleration(enable_hardware_acceleration),
+        queue_mode(queue_mode) {}
 } VideoOutputConfiguration;
 
 class VideoOutput {
@@ -91,10 +100,20 @@ class VideoOutput {
 
     CallbackState(VideoOutput* output,
                   ThreadPool* thread_pool,
-                  std::shared_ptr<VideoOutputDiagnostics> metrics)
-        : owner(output), pool(thread_pool), diagnostics(std::move(metrics)) {}
+                  std::shared_ptr<VideoOutputDiagnostics> metrics,
+                  VideoOutputQueueMode mode)
+        : owner(output),
+          pool(thread_pool),
+          diagnostics(std::move(metrics)),
+          queue_mode(mode) {}
 
     void NotifyRender();
+    void EnqueueLatestLocked();
+    void EnqueueLegacyLocked();
+    void ExecuteLatestRender();
+    void ExecuteLegacyResize();
+    void ExecuteLegacyRender();
+    VideoOutput* ActiveOwner();
     void SetSize(std::optional<int64_t> width, std::optional<int64_t> height);
     void ExecutePendingSize();
     void Cancel();
@@ -102,8 +121,11 @@ class VideoOutput {
     std::atomic<VideoOutput*> owner;
     ThreadPool* pool;
     std::shared_ptr<VideoOutputDiagnostics> diagnostics;
+    VideoOutputQueueMode queue_mode;
     std::mutex state_mutex;
     bool cancelled = false;
+    bool render_scheduled = false;
+    bool render_dirty = false;
     bool has_pending_size = false;
     bool size_scheduled = false;
     PendingSize pending_size{};

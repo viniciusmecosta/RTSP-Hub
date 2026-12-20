@@ -45,6 +45,10 @@ class VideoOutputManager {
 
   void SetDiagnostics(bool enabled);
 
+  void SetQueueMode(VideoOutputQueueMode mode);
+
+  VideoOutputQueueMode queue_mode() const;
+
   flutter::EncodableList ReadDiagnostics();
 
   ~VideoOutputManager();
@@ -59,6 +63,7 @@ class VideoOutputManager {
 
   const std::shared_ptr<std::atomic<bool>> diagnostics_enabled_ =
       std::make_shared<std::atomic<bool>>(false);
+  std::atomic<VideoOutputQueueMode> queue_mode_{VideoOutputQueueMode::kLatest};
   int64_t next_output_id_ = 0;
   std::mutex diagnostics_mutex_;
   std::vector<std::shared_ptr<VideoOutputDiagnostics>> diagnostics_;

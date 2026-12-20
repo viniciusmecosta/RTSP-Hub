@@ -57,6 +57,9 @@ void VideoOutputManager::Create(
     int64_t handle,
     VideoOutputConfiguration configuration,
     std::function<void(int64_t, int64_t, int64_t)> texture_update_callback) {
+  if (!configuration.queue_mode.has_value()) {
+    configuration.queue_mode = queue_mode_.load(std::memory_order_relaxed);
+  }
   {
     std::lock_guard<std::mutex> lock(states_mutex_);
     ++pending_creates_[handle];
@@ -122,6 +125,14 @@ void VideoOutputManager::Dispose(int64_t handle) {
 
 void VideoOutputManager::SetDiagnostics(bool enabled) {
   diagnostics_enabled_->store(enabled, std::memory_order_relaxed);
+}
+
+void VideoOutputManager::SetQueueMode(VideoOutputQueueMode mode) {
+  queue_mode_.store(mode, std::memory_order_relaxed);
+}
+
+VideoOutputQueueMode VideoOutputManager::queue_mode() const {
+  return queue_mode_.load(std::memory_order_relaxed);
 }
 
 std::shared_ptr<VideoOutputDiagnostics>

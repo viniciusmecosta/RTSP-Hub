@@ -112,6 +112,21 @@ void MediaKitVideoPlugin::HandleMethodCall(
   } else if (method_call.method_name() == "VideoOutputManager.ReadDiagnostics") {
     result->Success(flutter::EncodableValue(
         video_output_manager_->ReadDiagnostics()));
+  } else if (method_call.method_name() == "VideoOutputManager.SetQueueMode") {
+    const auto* mode = std::get_if<std::string>(method_call.arguments());
+    if (!mode) {
+      result->Error("invalid_argument");
+      return;
+    }
+    if (*mode == "latest") {
+      video_output_manager_->SetQueueMode(VideoOutputQueueMode::kLatest);
+      result->Success();
+    } else if (*mode == "legacy") {
+      video_output_manager_->SetQueueMode(VideoOutputQueueMode::kLegacy);
+      result->Success();
+    } else {
+      result->Error("invalid_argument");
+    }
   } else if (method_call.method_name().compare("VideoOutputManager.Create") == 0) {
     auto arguments = std::get<flutter::EncodableMap>(*method_call.arguments());
     auto handle =

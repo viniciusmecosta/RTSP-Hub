@@ -11,6 +11,7 @@ import '../../domain/rtsp_render_size.dart';
 import '../diagnostics/session_metrics.dart';
 import '../rtsp_decode_budget.dart';
 import 'legacy_player_factory.dart';
+import 'windows_video_queue.dart';
 
 typedef HealthSample = ({double? videoPts, double? inputBytesPerSecond});
 
@@ -64,7 +65,9 @@ class LegacyPlaybackAdapter implements PlaybackAdapter {
     required this.resolveStream,
     required this.timeout,
     required int bufferSize,
-  }) : player = factory.createPlayer(
+    WindowsVideoQueue? windowsQueue,
+  }) : _windowsQueue = windowsQueue ?? WindowsVideoQueue.current,
+       player = factory.createPlayer(
          PlayerConfiguration(
            bufferSize: bufferSize,
            muted: true,
@@ -76,6 +79,7 @@ class LegacyPlaybackAdapter implements PlaybackAdapter {
   final LegacyPlayerFactory factory;
   final Uri Function() resolveStream;
   final Duration timeout;
+  final WindowsVideoQueue _windowsQueue;
   @override
   final Player player;
   VideoController? _videoController;
@@ -159,6 +163,10 @@ class LegacyPlaybackAdapter implements PlaybackAdapter {
   Future<void> prepare({required bool liveTuning}) async {
     final backend = player.platform;
     if (backend is NativePlayer) {
+      if (WindowsVideoQueue.supported) {
+        await _windowsQueue.ensureConfigured();
+        if (_closing != null) return;
+      }
       final tuning = {
         if (liveTuning)
           ...RtspLiveTuning.properties(protocolWhitelist: _protocolWhitelist)

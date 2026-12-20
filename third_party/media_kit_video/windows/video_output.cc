@@ -29,7 +29,10 @@ VideoOutput::VideoOutput(int64_t handle,
       registrar_(registrar),
       thread_pool_ref_(thread_pool_ref),
       callbacks_(std::make_shared<CallbackState>(
-          this, thread_pool_ref, std::move(diagnostics))) {
+          this,
+          thread_pool_ref,
+          std::move(diagnostics),
+          configuration.queue_mode.value_or(VideoOutputQueueMode::kLatest))) {
   // The constructor must be invoked through the thread pool, because
   // |ANGLESurfaceManager| & libmpv render context creation can conflict with
   // the existing |Render| or |Resize| calls from another |VideoOutput|
@@ -184,6 +187,7 @@ void VideoOutput::CallbackState::Cancel() {
   cancelled = true;
   owner.store(nullptr, std::memory_order_release);
   pool = nullptr;
+  render_dirty = false;
   has_pending_size = false;
 }
 
@@ -228,23 +232,121 @@ void VideoOutput::CallbackState::ExecutePendingSize() {
 }
 
 void VideoOutput::CallbackState::NotifyRender() {
-  auto* output = owner.load();
-  if (!output) {
+  std::lock_guard<std::mutex> lock(state_mutex);
+  if (cancelled || !owner.load(std::memory_order_relaxed) || !pool) {
     if (diagnostics->Enabled()) {
       diagnostics->Update([](auto& stats) { ++stats.skipped_render; });
     }
     return;
   }
-  auto* pool = output->thread_pool_ref_;
-  if (diagnostics->Enabled()) {
-    pool->PostMeasured(diagnostics, [output] { output->CheckAndResize(); });
-    pool->PostMeasured(diagnostics, [output, metrics = diagnostics.get()] {
-      output->Render(metrics);
-    });
+  if (queue_mode == VideoOutputQueueMode::kLegacy) {
+    EnqueueLegacyLocked();
     return;
   }
-  pool->Post(std::bind(&VideoOutput::CheckAndResize, output));
-  pool->Post([output] { output->Render(nullptr); });
+  if (render_scheduled) {
+    render_dirty = true;
+    return;
+  }
+  render_scheduled = true;
+  render_dirty = false;
+  EnqueueLatestLocked();
+}
+
+void VideoOutput::CallbackState::EnqueueLatestLocked() {
+  if (!pool) {
+    render_scheduled = false;
+    return;
+  }
+  auto self = shared_from_this();
+  try {
+    if (diagnostics->Enabled()) {
+      pool->PostMeasured(diagnostics, [self = std::move(self)] {
+        self->ExecuteLatestRender();
+      });
+      return;
+    }
+    pool->Post([self = std::move(self)] { self->ExecuteLatestRender(); });
+  } catch (...) {
+    render_scheduled = false;
+  }
+}
+
+void VideoOutput::CallbackState::EnqueueLegacyLocked() {
+  if (!pool) {
+    return;
+  }
+  auto self = shared_from_this();
+  try {
+    if (diagnostics->Enabled()) {
+      pool->PostMeasured(diagnostics, [self] { self->ExecuteLegacyResize(); });
+      pool->PostMeasured(diagnostics, [self] { self->ExecuteLegacyRender(); });
+      return;
+    }
+    pool->Post([self] { self->ExecuteLegacyResize(); });
+    pool->Post([self] { self->ExecuteLegacyRender(); });
+  } catch (...) {
+  }
+}
+
+VideoOutput* VideoOutput::CallbackState::ActiveOwner() {
+  std::lock_guard<std::mutex> lock(state_mutex);
+  if (cancelled) {
+    return nullptr;
+  }
+  return owner.load(std::memory_order_relaxed);
+}
+
+void VideoOutput::CallbackState::ExecuteLatestRender() {
+  VideoOutput* output = nullptr;
+  {
+    std::lock_guard<std::mutex> lock(state_mutex);
+    if (cancelled) {
+      render_scheduled = false;
+      render_dirty = false;
+      return;
+    }
+    output = owner.load(std::memory_order_relaxed);
+    if (!output) {
+      render_scheduled = false;
+      render_dirty = false;
+      return;
+    }
+    render_dirty = false;
+  }
+
+  output->CheckAndResize();
+  if (owner.load(std::memory_order_acquire) != nullptr) {
+    output->Render(diagnostics->Enabled() ? diagnostics.get() : nullptr);
+  }
+
+  std::lock_guard<std::mutex> lock(state_mutex);
+  if (cancelled || !owner.load(std::memory_order_relaxed)) {
+    render_scheduled = false;
+    render_dirty = false;
+    return;
+  }
+  if (render_dirty) {
+    render_dirty = false;
+    EnqueueLatestLocked();
+    return;
+  }
+  render_scheduled = false;
+}
+
+void VideoOutput::CallbackState::ExecuteLegacyResize() {
+  auto* output = ActiveOwner();
+  if (!output) {
+    return;
+  }
+  output->CheckAndResize();
+}
+
+void VideoOutput::CallbackState::ExecuteLegacyRender() {
+  auto* output = ActiveOwner();
+  if (!output) {
+    return;
+  }
+  output->Render(diagnostics->Enabled() ? diagnostics.get() : nullptr);
 }
 
 void VideoOutput::Render(VideoOutputDiagnostics* diagnostics) {
