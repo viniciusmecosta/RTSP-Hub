@@ -1,11 +1,21 @@
 param(
   [Parameter(Mandatory = $true)]
-  [string]$ReleaseDir
+  [string]$ReleaseDir,
+  [switch]$WithoutRtspFfi
 )
 
 $ErrorActionPreference = 'Stop'
 
 $releasePath = (Resolve-Path -LiteralPath $ReleaseDir).Path
+$rtspFfiPath = Join-Path $releasePath 'rtsp_ffi.dll'
+if ($WithoutRtspFfi) {
+  if (Test-Path -LiteralPath $rtspFfiPath) {
+    throw 'rtsp_ffi.dll presente. Recompile com RTSP_FFI=OFF antes de empacotar sem a biblioteca Rust.'
+  }
+} elseif (-not (Test-Path -LiteralPath $rtspFfiPath -PathType Leaf)) {
+  throw 'rtsp_ffi.dll ausente. Compile o aplicativo com RTSP_FFI=ON antes de empacotar.'
+}
+
 $vswherePath = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
 if (-not (Test-Path -LiteralPath $vswherePath -PathType Leaf)) {
   throw 'Visual Studio Installer não encontrado.'

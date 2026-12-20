@@ -5,15 +5,22 @@ import 'dart:typed_data';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:rtsp_hub/features/monitor/application/engine/bridge/engine_abi.dart';
 import 'package:rtsp_hub/features/monitor/application/engine/bridge/engine_envelope.dart';
-import 'package:rtsp_hub/features/monitor/application/engine/bridge/engine_library_locator.dart';
 import 'package:rtsp_hub/features/monitor/application/engine/bridge/engine_native.dart';
 import 'package:rtsp_hub/features/monitor/application/engine/bridge/engine_native_ffi.dart';
 
+final String? _packagedLibrary = Platform.environment['RTSP_HUB_TEST_LIBRARY'];
 final String _library =
+    _packagedLibrary ??
     '${Directory.current.path}/rust/target/release/librtsp_ffi.so';
 
 Object _skipReason() {
-  if (!Platform.isLinux) return 'native ABI test only runs on Linux hosts';
+  if (!Platform.isLinux && !Platform.isWindows) {
+    return 'native ABI test only runs on Linux and Windows hosts';
+  }
+  if (_packagedLibrary != null) return false;
+  if (Platform.isWindows) {
+    return 'set RTSP_HUB_TEST_LIBRARY to the absolute path of the packaged DLL';
+  }
   if (!File(_library).existsSync()) {
     return 'rust/target/release/librtsp_ffi.so is missing; run '
         'cargo build --release --locked -p rtsp-ffi first';
@@ -48,7 +55,7 @@ Uint8List _largestLayout(int seq) => _batch(seq, [
 
 FfiEngineNative _load() => FfiEngineNative.load(
   EngineLibraryLoader(
-    platform: EngineHostPlatform.linux,
+    platform: currentEngineHostPlatform(),
     candidates: [_library],
   ),
 );

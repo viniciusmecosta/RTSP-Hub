@@ -25,7 +25,13 @@ Name: "desktopicon"; Description: "Criar atalho na área de trabalho"; GroupDesc
 Name: "startup"; Description: "Iniciar automaticamente com o Windows"; GroupDescription: "Inicialização:"; Flags: unchecked
 
 [Files]
-Source: "..\build\windows\x64\runner\Release\*"; DestDir: "{app}"; Flags: recursesubdirs createallsubdirs ignoreversion
+Source: "..\build\windows\x64\runner\Release\*"; DestDir: "{app}"; Excludes: "\rtsp_ffi.dll"; Flags: recursesubdirs createallsubdirs ignoreversion
+#ifndef WithoutRtspFfi
+Source: "..\build\windows\x64\runner\Release\rtsp_ffi.dll"; DestDir: "{app}"; Flags: ignoreversion
+#else
+[InstallDelete]
+Type: files; Name: "{app}\rtsp_ffi.dll"
+#endif
 
 [Icons]
 Name: "{group}\RTSP Hub"; Filename: "{app}\rtsp_hub.exe"
