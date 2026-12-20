@@ -170,6 +170,7 @@ pub(crate) enum Phase {
     },
     Failed {
         cause: FailureCause,
+        stream: StreamKind,
         revision: u64,
     },
 }
@@ -263,7 +264,13 @@ impl Session {
                 Phase::Live(_) => true,
                 _ => false,
             },
-            stream: self.intent.stream,
+            stream: match &self.phase {
+                Phase::Opening(opening) => opening.attempt.stream,
+                Phase::Live(live) => live.attempt.stream,
+                Phase::Waiting { stream, .. } | Phase::Failed { stream, .. } => *stream,
+                Phase::Closing { retired, .. } | Phase::Stuck { retired, .. } => retired.stream,
+                Phase::Idle | Phase::Queued { .. } => self.intent.stream,
+            },
             failure: match self.phase {
                 Phase::Failed { cause, .. } => Some(cause),
                 Phase::Stuck { .. } => Some(FailureCause::CloseTimeout),

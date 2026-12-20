@@ -1070,3 +1070,97 @@ fn page_revision_older_than_current_is_ignored() {
     assert!(effects.is_empty());
     assert_eq!(h.engine.stats().sessions, 1);
 }
+
+#[test]
+fn stream_change_refreshes_failed_session_and_reports_effective_stream() {
+    let mut h = Harness::standard();
+    let effects = h.send(0, vec![layout(1, &[1], None)]);
+    let open = open_for(&effects, 1);
+    assert_eq!(open.stream, StreamKind::Sub);
+    let effects = h.send(
+        100,
+        vec![Input::Failure(open.target, FailureKind::NotFound)],
+    );
+    let close = closes(&effects);
+    assert_eq!(close.len(), 1);
+    h.send(200, vec![Input::Closed(close[0])]);
+    assert_eq!(h.view(1).status, SessionStatus::Error);
+    assert_eq!(h.view(1).stream, StreamKind::Sub);
+    assert_eq!(
+        h.view(1).failure,
+        Some(FailureCause::Reported(FailureKind::NotFound))
+    );
+
+    let settings = LayoutSettings {
+        manual_stream: Some(StreamKind::Main),
+        ..LayoutSettings::default()
+    };
+    let effects = h.send(300, vec![layout_with(2, settings, vec![slot(1)], None)]);
+    let reopened = open_for(&effects, 1);
+    assert_eq!(reopened.stream, StreamKind::Main);
+    assert_eq!(reopened.target.generation, Generation::new(2));
+    assert_eq!(h.view(1).stream, StreamKind::Main);
+    assert_eq!(h.view(1).status, SessionStatus::Connecting);
+    assert_eq!(h.view(1).failure, None);
+    live(&mut h, &reopened);
+    assert!(h.view(1).ready);
+    assert_eq!(h.view(1).status, SessionStatus::Playing);
+    assert_eq!(h.view(1).stream, StreamKind::Main);
+}
+
+#[test]
+fn failed_session_keeps_failed_stream_when_switch_is_noop_or_stuck() {
+    let mut h = Harness::standard();
+    let main_only = SlotSpec {
+        source: source(1),
+        visible: true,
+        has_sub_stream: false,
+        revision: 1,
+    };
+    let effects = h.send(
+        0,
+        vec![layout_with(
+            1,
+            LayoutSettings::default(),
+            vec![main_only],
+            None,
+        )],
+    );
+    let open = open_for(&effects, 1);
+    assert_eq!(open.stream, StreamKind::Main);
+    let effects = h.send(
+        100,
+        vec![Input::Failure(open.target, FailureKind::NotFound)],
+    );
+    h.send(200, vec![Input::Closed(closes(&effects)[0])]);
+    assert_eq!(h.view(1).status, SessionStatus::Error);
+    assert_eq!(h.view(1).stream, StreamKind::Main);
+
+    let sd_settings = LayoutSettings {
+        manual_stream: Some(StreamKind::Sub),
+        ..LayoutSettings::default()
+    };
+    let effects = h.send(
+        300,
+        vec![layout_with(2, sd_settings, vec![main_only], None)],
+    );
+    assert!(opens(&effects).is_empty());
+    assert_eq!(h.view(1).status, SessionStatus::Error);
+    assert_eq!(h.view(1).stream, StreamKind::Main);
+
+    let mut stuck = Harness::standard();
+    let effects = stuck.send(0, vec![layout(1, &[2], None)]);
+    let sub_open = open_for(&effects, 2);
+    live(&mut stuck, &sub_open);
+    let hd_settings = LayoutSettings {
+        manual_stream: Some(StreamKind::Main),
+        ..LayoutSettings::default()
+    };
+    let effects = stuck.send(500, vec![layout_with(2, hd_settings, vec![slot(2)], None)]);
+    assert_eq!(closes(&effects).len(), 1);
+    assert_eq!(stuck.view(2).stream, StreamKind::Sub);
+    stuck.advance_to(11_000);
+    assert_eq!(stuck.view(2).status, SessionStatus::Error);
+    assert_eq!(stuck.view(2).failure, Some(FailureCause::CloseTimeout));
+    assert_eq!(stuck.view(2).stream, StreamKind::Sub);
+}

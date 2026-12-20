@@ -458,7 +458,9 @@ impl Engine {
             Phase::Live(_) => Reconcile::Adjust,
             Phase::Closing { .. } | Phase::Stuck { .. } => Reconcile::Nothing,
             Phase::Failed { .. } if !retained => Reconcile::Remove,
-            Phase::Failed { revision, .. } if *revision != intent.revision => Reconcile::Refresh,
+            Phase::Failed {
+                stream, revision, ..
+            } if *stream != intent.stream || *revision != intent.revision => Reconcile::Refresh,
             Phase::Failed { .. } => Reconcile::Nothing,
         };
         match step {
@@ -579,6 +581,7 @@ impl Engine {
             session.last_cause = Some(FailureCause::GenerationExhausted);
             session.phase = Phase::Failed {
                 cause: FailureCause::GenerationExhausted,
+                stream: intent.stream,
                 revision: intent.revision,
             };
             return;
@@ -856,6 +859,7 @@ impl Engine {
                 },
                 AfterClose::Fail(cause) => Phase::Failed {
                     cause,
+                    stream: retired.stream,
                     revision: retired.revision,
                 },
             }
