@@ -93,7 +93,10 @@ VideoOutput::VideoOutput(int64_t handle,
       // Allocate a "large enough" buffer ahead of time.
       pixel_buffer_ =
           std::make_unique<uint8_t[]>(SW_RENDERING_PIXEL_BUFFER_SIZE);
-      Resize(width_.value_or(1), height_.value_or(1));
+      auto initial = FitSoftwareVideoOutputSize(
+          {width_.value_or(1), height_.value_or(1)}, SW_RENDERING_MAX_WIDTH,
+          SW_RENDERING_MAX_HEIGHT);
+      Resize(initial.width, initial.height);
       mpv_render_param params[] = {
           {MPV_RENDER_PARAM_API_TYPE, MPV_RENDER_API_TYPE_SW},
           {MPV_RENDER_PARAM_INVALID, nullptr},
@@ -205,11 +208,17 @@ void VideoOutput::Render(VideoOutputDiagnostics* diagnostics) {
     }
     // S/W
     if (pixel_buffer_ != nullptr) {
-      int32_t size[]{
-          static_cast<int32_t>(pixel_buffer_textures_.at(texture_id_)->width),
-          static_cast<int32_t>(pixel_buffer_textures_.at(texture_id_)->height),
+      auto* texture = pixel_buffer_textures_.at(texture_id_).get();
+      VideoOutputSize frame{static_cast<int64_t>(texture->width),
+                            static_cast<int64_t>(texture->height)};
+      if (!SoftwareVideoOutputFits(frame, SW_RENDERING_PIXEL_BUFFER_SIZE)) {
+        return;
+      }
+      int size[]{
+          static_cast<int>(frame.width),
+          static_cast<int>(frame.height),
       };
-      auto pitch = 4 * size[0];
+      size_t pitch = SoftwareVideoOutputStride(frame);
       mpv_render_param params[]{
           {MPV_RENDER_PARAM_SW_SIZE, size},
           {MPV_RENDER_PARAM_SW_FORMAT, "rgb0"},
@@ -232,46 +241,22 @@ void VideoOutput::Render(VideoOutputDiagnostics* diagnostics) {
 void VideoOutput::SetTextureUpdateCallback(
     std::function<void(int64_t, int64_t, int64_t)> callback) {
   texture_update_callback_ = callback;
-  texture_update_callback_(texture_id_, GetVideoWidth(), GetVideoHeight());
+  auto size = GetVideoSize();
+  texture_update_callback_(texture_id_, size.width, size.height);
 }
 
 void VideoOutput::SetSize(std::optional<int64_t> width,
                           std::optional<int64_t> height) {
   thread_pool_ref_->Post([&, width, height]() {
-    if (width.has_value()) {
-      // H/W
-      if (surface_manager_ != nullptr) {
-        width_ = width.value();
-      }
-      // S/W
-      if (pixel_buffer_ != nullptr) {
-        // Limit width if software rendering is being used.
-        width_ = std::clamp(width.value(), static_cast<int64_t>(0),
-                            static_cast<int64_t>(SW_RENDERING_MAX_WIDTH));
-      }
-    } else {
-      width_ = std::nullopt;
-    }
-    if (height.has_value()) {
-      // H/W
-      if (surface_manager_ != nullptr) {
-        height_ = height.value();
-      }
-      // S/W
-      if (pixel_buffer_ != nullptr) {
-        // Limit width if software rendering is being used.
-        height_ = std::clamp(height.value(), static_cast<int64_t>(0),
-                             static_cast<int64_t>(SW_RENDERING_MAX_HEIGHT));
-      }
-    } else {
-      height_ = std::nullopt;
-    }
+    width_ = width;
+    height_ = height;
   });
 }
 
 void VideoOutput::CheckAndResize() {
   // Check if a new texture with different dimensions is needed.
-  auto required_width = GetVideoWidth(), required_height = GetVideoHeight();
+  auto required = GetVideoSize();
+  auto required_width = required.width, required_height = required.height;
   if (required_width < 1 || required_height < 1) {
     // Invalid.
     return;
@@ -402,100 +387,50 @@ void VideoOutput::Resize(int64_t required_width, int64_t required_height) {
   }
 }
 
-int64_t VideoOutput::GetVideoWidth() {
-  // Fixed width.
-  if (width_) {
-    return width_.value();
-  }
-  // Video resolution dependent width.
-  int64_t width = 0;
-  int64_t height = 0;
+VideoOutputSize VideoOutput::GetVideoSize() {
+  // Fixed width & height.
+  VideoOutputSize size{width_.value_or(0), height_.value_or(0)};
+  if (!width_ || !height_) {
+    // Video resolution dependent width & height.
+    mpv_node params{};
+    auto status =
+        mpv_get_property(handle_, "video-out-params", MPV_FORMAT_NODE, &params);
 
-  mpv_node params;
-  mpv_get_property(handle_, "video-out-params", MPV_FORMAT_NODE, &params);
-
-  int64_t dw = 0, dh = 0, rotate = 0;
-  if (params.format == MPV_FORMAT_NODE_MAP) {
-    for (int32_t i = 0; i < params.u.list->num; i++) {
-      char* key = params.u.list->keys[i];
-      auto value = params.u.list->values[i];
-      if (value.format == MPV_FORMAT_INT64) {
-        if (strcmp(key, "dw") == 0) {
-          dw = value.u.int64;
-        }
-        if (strcmp(key, "dh") == 0) {
-          dh = value.u.int64;
-        }
-        if (strcmp(key, "rotate") == 0) {
-          rotate = value.u.int64;
+    int64_t dw = 0, dh = 0, rotate = 0;
+    if (status >= 0 && params.format == MPV_FORMAT_NODE_MAP) {
+      for (int32_t i = 0; i < params.u.list->num; i++) {
+        char* key = params.u.list->keys[i];
+        auto value = params.u.list->values[i];
+        if (value.format == MPV_FORMAT_INT64) {
+          if (strcmp(key, "dw") == 0) {
+            dw = value.u.int64;
+          }
+          if (strcmp(key, "dh") == 0) {
+            dh = value.u.int64;
+          }
+          if (strcmp(key, "rotate") == 0) {
+            rotate = value.u.int64;
+          }
         }
       }
+      mpv_free_node_contents(&params);
     }
-    mpv_free_node_contents(&params);
-  }
 
-  width = rotate == 0 || rotate == 180 ? dw : dh;
-  height = rotate == 0 || rotate == 180 ? dh : dw;
+    auto video = OrientVideoOutputSize(dw, dh, rotate);
+    if (!width_) {
+      size.width = video.width;
+    }
+    if (!height_) {
+      size.height = video.height;
+    }
+  }
 
   if (pixel_buffer_ != nullptr) {
     // Make sure |width| & |height| fit between |SW_RENDERING_MAX_WIDTH| &
     // |SW_RENDERING_MAX_HEIGHT| while maintaining aspect-ratio.
-    if (width >= SW_RENDERING_MAX_WIDTH) {
-      return SW_RENDERING_MAX_WIDTH;
-    }
-    if (height >= SW_RENDERING_MAX_HEIGHT) {
-      return width / height * SW_RENDERING_MAX_HEIGHT;
-    }
+    return FitSoftwareVideoOutputSize(size, SW_RENDERING_MAX_WIDTH,
+                                      SW_RENDERING_MAX_HEIGHT);
   }
 
-  return width;
-}
-
-int64_t VideoOutput::GetVideoHeight() {
-  // Fixed height.
-  if (height_) {
-    return height_.value();
-  }
-  // Video resolution dependent height.
-  int64_t width = 0;
-  int64_t height = 0;
-
-  mpv_node params;
-  mpv_get_property(handle_, "video-out-params", MPV_FORMAT_NODE, &params);
-
-  int64_t dw = 0, dh = 0, rotate = 0;
-  if (params.format == MPV_FORMAT_NODE_MAP) {
-    for (int32_t i = 0; i < params.u.list->num; i++) {
-      char* key = params.u.list->keys[i];
-      auto value = params.u.list->values[i];
-      if (value.format == MPV_FORMAT_INT64) {
-        if (strcmp(key, "dw") == 0) {
-          dw = value.u.int64;
-        }
-        if (strcmp(key, "dh") == 0) {
-          dh = value.u.int64;
-        }
-        if (strcmp(key, "rotate") == 0) {
-          rotate = value.u.int64;
-        }
-      }
-    }
-    mpv_free_node_contents(&params);
-  }
-
-  width = rotate == 0 || rotate == 180 ? dw : dh;
-  height = rotate == 0 || rotate == 180 ? dh : dw;
-
-  if (pixel_buffer_ != NULL) {
-    // Make sure |width| & |height| fit between |SW_RENDERING_MAX_WIDTH| &
-    // |SW_RENDERING_MAX_HEIGHT| while maintaining aspect-ratio.
-    if (height >= SW_RENDERING_MAX_HEIGHT) {
-      return SW_RENDERING_MAX_HEIGHT;
-    }
-    if (width >= SW_RENDERING_MAX_WIDTH) {
-      return height / width * SW_RENDERING_MAX_WIDTH;
-    }
-  }
-
-  return height;
+  return size;
 }
