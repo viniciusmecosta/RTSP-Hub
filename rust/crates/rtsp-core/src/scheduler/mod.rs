@@ -10,6 +10,7 @@ pub const MIN_AGING_LIMIT: Millis = Millis::new(2_000);
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct PriorityKey {
     fresh: bool,
+    fresh_retry: bool,
     unfocused: bool,
     requested_at: Millis,
     slot: u16,
@@ -18,13 +19,16 @@ pub(crate) struct PriorityKey {
 impl PriorityKey {
     pub fn new(
         focused: bool,
+        retrying: bool,
         requested_at: Millis,
         slot: u16,
         now: Millis,
         aging_limit: Millis,
     ) -> Self {
+        let fresh = now.saturating_elapsed_since(requested_at) < aging_limit;
         Self {
-            fresh: now.saturating_elapsed_since(requested_at) < aging_limit,
+            fresh,
+            fresh_retry: fresh && retrying,
             unfocused: !focused,
             requested_at,
             slot,

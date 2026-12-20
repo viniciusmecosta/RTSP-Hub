@@ -1201,3 +1201,276 @@ fn delayed_record_keeps_thirty_seconds_between_effective_steps() {
     a.advance(Millis::new(80_000));
     assert_eq!(a.step(), AdaptiveStep::ReduceHidden);
 }
+
+fn loaded_sized_open_cap(windows: u64) -> Harness {
+    let mut cfg = EngineConfig::new(EPOCH);
+    cfg.adaptive = true;
+    cfg.sized_textures = true;
+    cfg.open_cap = true;
+    let mut h = Harness::new(cfg);
+    let settings = LayoutSettings {
+        resource_mode: ResourceMode::Quality,
+        ..Default::default()
+    };
+    h.send(
+        0,
+        vec![layout_with(
+            1,
+            settings,
+            vec![slot(1), slot(2), slot(3)],
+            None,
+        )],
+    );
+    h.pump(5_000, |_| Reply::Live);
+    for i in 1..=windows {
+        h.send(5_000 * i + 4_000, vec![proc_metrics(drops(10, 100))]);
+        h.pump(5_000 * i + 5_000, |_| Reply::Live);
+    }
+    h
+}
+
+#[test]
+fn resume_during_restore_preserves_spaced_sequence() {
+    let mut h = loaded_sized_open_cap(15);
+    h.pump(83_000, |_| Reply::Live);
+    h.now(vec![Input::SetAdaptive { enabled: false }]);
+    h.pump(84_000, |_| Reply::Live);
+    assert_eq!(h.view(1).stream, StreamKind::Main);
+    assert_eq!(h.view(2).stream, StreamKind::Sub);
+    assert_eq!(h.view(3).stream, StreamKind::Sub);
+    h.now(vec![Input::Lifecycle { active: false }]);
+    h.pump(85_000, |_| Reply::Live);
+    let from = h.log.len();
+    h.now(vec![Input::Lifecycle { active: true }]);
+    h.pump(86_000, |_| Reply::Silent);
+    assert!(h.engine.stats().opens_in_flight < 3);
+
+    let mut h2 = loaded_sized_open_cap(15);
+    h2.pump(83_000, |_| Reply::Live);
+    h2.now(vec![Input::SetAdaptive { enabled: false }]);
+    h2.pump(84_000, |_| Reply::Live);
+    h2.now(vec![Input::Lifecycle { active: false }]);
+    h2.pump(85_000, |_| Reply::Live);
+    let from2 = h2.log.len();
+    h2.now(vec![Input::Lifecycle { active: true }]);
+    h2.pump(95_000, |_| Reply::Live);
+    let main_opens: Vec<(u64, u64)> = h2.log[from2..]
+        .iter()
+        .filter_map(|(t, e)| match e {
+            Effect::Open(cmd) if cmd.stream == StreamKind::Main => Some((*t, cmd.source.get())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(main_opens.len(), 3);
+    assert_eq!(
+        main_opens.iter().map(|(_, s)| *s).collect::<Vec<_>>(),
+        vec![1, 2, 3]
+    );
+    for pair in main_opens.windows(2) {
+        assert!(
+            pair[1].0 >= pair[0].0 + RESTORE_SPACING.get(),
+            "expected spacing >= {}, got {:?}",
+            RESTORE_SPACING.get(),
+            pair
+        );
+    }
+    assert!(
+        h.log[from..]
+            .iter()
+            .filter(|(_, e)| matches!(e, Effect::Open(cmd) if cmd.stream == StreamKind::Main))
+            .count()
+            < 3
+    );
+}
+
+#[test]
+fn healthy_aged_focused_retry_under_churn() {
+    let mut h = loaded_sized_open_cap(3);
+    let quality = LayoutSettings {
+        resource_mode: ResourceMode::Quality,
+        ..Default::default()
+    };
+    let page = |rev, extra: Option<u64>| {
+        layout_with(
+            rev,
+            quality,
+            (1..=4).chain(extra).map(slot).collect(),
+            Some(4),
+        )
+    };
+    h.send(21_000, vec![page(2, None)]);
+    h.pump(21_900, |_| Reply::Fail(FailureKind::ConnectionRefused));
+    assert!(h.view(4).retry_at.is_some());
+    for i in 0..60 {
+        let now = 22_000 + 1_000 * i;
+        h.send(now, vec![page(3 + i, Some(5 + i))]);
+        h.pump(now + 999, |cmd| {
+            if cmd.source == source(4) {
+                Reply::Live
+            } else {
+                Reply::Silent
+            }
+        });
+    }
+    assert!(h.view(4).ready);
+}
+
+#[test]
+fn healthy_after_silent_open_stable_layout() {
+    let mut h = loaded_sized_open_cap(3);
+    let quality = LayoutSettings {
+        resource_mode: ResourceMode::Quality,
+        ..Default::default()
+    };
+    h.send(
+        21_000,
+        vec![layout_with(2, quality, (1..=5).map(slot).collect(), None)],
+    );
+    h.pump(30_000, |cmd| {
+        if cmd.source == source(4) {
+            Reply::Silent
+        } else {
+            Reply::Live
+        }
+    });
+    assert!(h.view(5).ready);
+}
+
+#[test]
+fn hidden_texture_cleanup() {
+    let quality = LayoutSettings {
+        resource_mode: ResourceMode::Quality,
+        ..Default::default()
+    };
+    for op in 0..3 {
+        let mut h = loaded_sized_open_cap(9);
+        let focus = h.now(vec![layout_with(
+            2,
+            quality,
+            vec![slot(1), slot(2), slot(3)],
+            Some(1),
+        )]);
+        let session = h.view(2).session;
+        assert!(
+            focus
+                .iter()
+                .any(|e| matches!(e, Effect::SetTextureSize(t, Some(_)) if t.session == session))
+        );
+        h.pump(51_000, |_| Reply::Live);
+        let start = h.log.len();
+        match op {
+            0 => {
+                h.now(vec![layout_with(
+                    3,
+                    quality,
+                    vec![slot(2), slot(1), slot(3)],
+                    None,
+                )]);
+            }
+            1 => {
+                h.now(vec![Input::SetAdaptive { enabled: false }]);
+            }
+            _ => {
+                h.now(vec![Input::Lifecycle { active: false }]);
+                h.pump(52_000, |_| Reply::Live);
+                h.now(vec![
+                    layout_with(3, quality, vec![slot(2), slot(1), slot(3)], None),
+                    Input::Lifecycle { active: true },
+                ]);
+            }
+        }
+        h.pump(54_000, |_| Reply::Live);
+        assert_eq!(
+            h.log[start..]
+                .iter()
+                .filter(
+                    |(_, e)| matches!(e, Effect::SetTextureSize(t, None) if t.session == session)
+                )
+                .count(),
+            if op == 2 { 0 } else { 1 }
+        );
+    }
+}
+
+#[test]
+fn focused_retry_with_two_alternating_slots_and_immediate_open() {
+    let mut h = loaded_sized_open_cap(3);
+    let quality = LayoutSettings {
+        resource_mode: ResourceMode::Quality,
+        ..Default::default()
+    };
+    let page = |rev, extra: Option<u64>| {
+        layout_with(
+            rev,
+            quality,
+            (1..=4).chain(extra).map(slot).collect(),
+            Some(4),
+        )
+    };
+    h.send(21_000, vec![page(2, None)]);
+    h.pump(21_900, |_| Reply::Fail(FailureKind::ConnectionRefused));
+    assert!(h.view(4).retry_at.is_some());
+    for i in 0..170 {
+        let now = 22_000 + 360 * i;
+        h.send(now, vec![page(3 + i, Some(5 + i % 2))]);
+        h.pump(now + 359, |_| Reply::Live);
+    }
+    assert!(h.view(4).ready);
+}
+
+#[test]
+fn late_default_applied_confirmation_after_timeout() {
+    let mut h = loaded_sized_open_cap(0);
+    let quality = LayoutSettings {
+        resource_mode: ResourceMode::Quality,
+        ..Default::default()
+    };
+    let layout = |rev, focus| layout_with(rev, quality, vec![slot(1), slot(2), slot(3)], focus);
+    h.now(vec![layout(2, Some(1))]);
+    h.pump(6_000, |_| Reply::Live);
+    let v = h.view(2);
+    let fx = h.now(vec![layout(3, None)]);
+    let target = fx
+        .into_iter()
+        .find_map(|e| match e {
+            Effect::SetDecodeBudget(t, SkipFrame::Default) if t.session == v.session => Some(t),
+            _ => None,
+        })
+        .unwrap();
+    h.advance_to(7_000);
+    h.now(vec![Input::EffectResult(target, EffectOutcome::Applied)]);
+    for i in 1..=12 {
+        h.send(
+            5_000 * i + 4_000,
+            vec![Input::Metrics(MetricsSample {
+                session: Some((target.session, target.generation)),
+                sample: drops(25, 125),
+            })],
+        );
+        h.pump(5_000 * i + 5_000, |_| Reply::Live);
+    }
+    assert_ne!(h.state().adaptive.step, AdaptiveStep::None);
+}
+
+#[test]
+fn decode_budget_reconciliation_retries_are_bounded() {
+    let mut h = loaded_sized_open_cap(0);
+    let quality = LayoutSettings {
+        resource_mode: ResourceMode::Quality,
+        ..Default::default()
+    };
+    let layout = |rev, focus| layout_with(rev, quality, vec![slot(1), slot(2), slot(3)], focus);
+    h.now(vec![layout(2, Some(1))]);
+    h.pump(6_000, |_| Reply::Live);
+    let v = h.view(2);
+    let start = h.log.len();
+    h.now(vec![layout(3, None)]);
+    h.advance_to(30_000);
+    let attempts = h.log[start..]
+        .iter()
+        .filter(|(_, e)| {
+            matches!(e, Effect::SetDecodeBudget(t, SkipFrame::Default) if t.session == v.session)
+        })
+        .count();
+    assert_eq!(attempts, 4);
+}
