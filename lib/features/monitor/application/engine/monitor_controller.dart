@@ -280,6 +280,7 @@ final class MonitorController {
   final _rustEngines = <String, _RustSessionEngine>{};
   final _legacyMeta = <String, _LegacySessionMeta>{};
   final _cameraDrains = <String, Future<void>>{};
+  final _migratingCameras = <String, Future<void>>{};
   Future<void> _pendingTeardown = Future.value();
   Future<void>? _disposing;
   int _legacySyncGen = 0;
@@ -296,6 +297,7 @@ final class MonitorController {
   final _seenOps = _BoundedOpSet();
   final _boxBySlot = <int, (int, int)>{};
   final _slotCameraIds = <String>[];
+  final _slotVisible = <bool>[];
   final _boxByCamera = <String, (int, int)>{};
   final _slotsByCamera = <String, List<int>>{};
   int _nextSourceId = 1;
@@ -411,7 +413,7 @@ final class MonitorController {
   }
 
   void resizeSlot(int slotIndex, Size physicalSize) {
-    if (_disposed || !_sizedTextures) return;
+    if (_disposed) return;
     if (!physicalSize.isFinite || physicalSize.isEmpty) return;
     final w = physicalSize.width.round().clamp(0, EngineLimits.maxDimension);
     final h = physicalSize.height.round().clamp(0, EngineLimits.maxDimension);
@@ -419,9 +421,13 @@ final class MonitorController {
     final box = (w, h);
     if (_boxBySlot[slotIndex] == box) return;
     _boxBySlot[slotIndex] = box;
-    if (_effectiveMode == EngineMode.rust && !_fallenBack && _bridge != null) {
-      _submit(ResizeEvent(slot: slotIndex, width: w, height: h));
+    if (_effectiveMode == EngineMode.rust && !_fallenBack) {
+      if (_sizedTextures && _bridge != null) {
+        _submit(ResizeEvent(slot: slotIndex, width: w, height: h));
+      }
+      return;
     }
+    _applyLegacyRenderBoxForSlot(slotIndex);
   }
 
   Future<void> refreshDiagnostics() async {
@@ -452,11 +458,13 @@ final class MonitorController {
     _attempts.clear();
     _closingAttempts.clear();
     _seenOps.clear();
+    _migratingCameras.clear();
     for (final attempt in attempts.values) {
       attempt.closed = true;
       attempt.cancelSubscriptions();
       closeFutures.add(attempt.closePlayback());
     }
+    closeFutures.addAll(_cameraDrains.values.toList());
 
     final bridge = _bridge;
     _bridge = null;
@@ -524,18 +532,13 @@ final class MonitorController {
       _submit(LifecycleEvent(active: intent.active));
     }
 
+    _updateSlotTracking(intent);
     final visibleCameraIds = <String>{};
     final visibleSlotsByCamera = <String, MonitorSlotIntent>{};
-    final newSlotsByCamera = <String, List<int>>{};
     final wireSlots = <EngineSlot>[];
-    final nextSlotCameraIds = <String>[];
     for (var i = 0; i < intent.slots.length; i++) {
       final slot = intent.slots[i];
       final id = slot.camera.id;
-      nextSlotCameraIds.add(id);
-      if (i >= _slotCameraIds.length || _slotCameraIds[i] != id) {
-        _boxBySlot.remove(i);
-      }
       final record = _obtainSource(slot, intent);
       wireSlots.add(
         EngineSlot(
@@ -545,19 +548,11 @@ final class MonitorController {
           revision: EngineId.of(record.revision),
         ),
       );
-      (newSlotsByCamera[id] ??= []).add(i);
       if (slot.visible) {
         visibleCameraIds.add(id);
         visibleSlotsByCamera.putIfAbsent(id, () => slot);
       }
     }
-    _boxBySlot.removeWhere((slotIndex, _) => slotIndex >= intent.slots.length);
-    _slotCameraIds
-      ..clear()
-      ..addAll(nextSlotCameraIds);
-    _slotsByCamera
-      ..clear()
-      ..addAll(newSlotsByCamera);
 
     var sessionsChanged = false;
     final removedSessions = <RtspSession>[];
@@ -601,6 +596,17 @@ final class MonitorController {
         );
         if (_metricsTrackFactory case final factory?) {
           session.attachMetrics(factory());
+        }
+        final record = _sourcesByCamera[id];
+        final activeAttempt = _activeAttemptForCamera(id);
+        if (activeAttempt != null || record?.lastView != null) {
+          engine.reattach(
+            attempt: activeAttempt,
+            lastView: record?.lastView,
+            expectedSession: record?.rustSessionId,
+            background: record?.lastBackground ?? false,
+            nowMs: _clock(),
+          );
         }
         _sessions[id] = session;
         _rustEngines[id] = engine;
@@ -703,22 +709,88 @@ final class MonitorController {
     _submit(ResizeEvent(slot: slotIndex, width: w, height: h));
   }
 
-  void _onSessionExplicitRetry(String cameraId) {
-    if (_disposed || _fallenBack || _effectiveMode != EngineMode.rust) return;
+  void _updateSlotTracking(MonitorLayoutIntent intent) {
+    final nextSlotCameraIds = <String>[];
+    final nextSlotVisible = <bool>[];
+    final nextSlotsByCamera = <String, List<int>>{};
+    for (var i = 0; i < intent.slots.length; i++) {
+      final slot = intent.slots[i];
+      final id = slot.camera.id;
+      nextSlotCameraIds.add(id);
+      nextSlotVisible.add(slot.visible);
+      if (i >= _slotCameraIds.length || _slotCameraIds[i] != id) {
+        _boxBySlot.remove(i);
+      }
+      (nextSlotsByCamera[id] ??= []).add(i);
+    }
+    _boxBySlot.removeWhere((slotIndex, _) => slotIndex >= intent.slots.length);
+    _slotCameraIds
+      ..clear()
+      ..addAll(nextSlotCameraIds);
+    _slotVisible
+      ..clear()
+      ..addAll(nextSlotVisible);
+    _slotsByCamera
+      ..clear()
+      ..addAll(nextSlotsByCamera);
+  }
+
+  Size? _largestVisibleBoxForCamera(String cameraId) {
+    final indices = _slotsByCamera[cameraId];
+    if (indices == null || indices.isEmpty) return null;
+    int? maxW;
+    int? maxH;
+    for (final index in indices) {
+      if (index >= _slotVisible.length || !_slotVisible[index]) continue;
+      final box = _boxBySlot[index];
+      if (box == null) continue;
+      maxW = maxW == null ? box.$1 : max(maxW, box.$1);
+      maxH = maxH == null ? box.$2 : max(maxH, box.$2);
+    }
+    if (maxW == null || maxH == null) return null;
+    return Size(maxW.toDouble(), maxH.toDouble());
+  }
+
+  void _applyLegacyRenderBoxForSlot(int slotIndex) {
+    if (slotIndex < 0 || slotIndex >= _slotCameraIds.length) return;
+    final cameraId = _slotCameraIds[slotIndex];
+    final size = _largestVisibleBoxForCamera(cameraId);
+    if (size != null) {
+      _sessions[cameraId]?.updateRenderBox(size);
+    }
+  }
+
+  Future<void> _onSessionExplicitRetry(String cameraId) {
+    if (_disposed) return Future.value();
+    if (_fallenBack || _effectiveMode != EngineMode.rust) {
+      if (!_appActive) return Future.value();
+      final intent = _latestIntent;
+      if (intent == null || !intent.active) return Future.value();
+      final engine = _rustEngines[cameraId];
+      if (engine == null || engine.disposed || engine.hasLegacy) {
+        return Future.value();
+      }
+      final slot = _uniqueVisibleSlots(intent)
+          .where((item) => item.camera.id == cameraId)
+          .firstOrNull;
+      if (slot == null) return Future.value();
+      return _migrateCameraToLegacy(slot, intent, _legacySyncGen);
+    }
     final engine = _rustEngines[cameraId];
     if (engine != null) {
       final currentStatus = engine.status.value;
       if (currentStatus == CameraPlaybackStatus.playing ||
           (currentStatus == CameraPlaybackStatus.connecting &&
               engine.playback != null)) {
-        return;
+        return Future.value();
       }
     }
     final record = _sourcesByCamera[cameraId];
     final intent = _latestIntent;
-    if (record == null || intent == null) return;
+    if (record == null || intent == null) return Future.value();
     record.revision++;
     _syncRust(intent);
+    return Future.value();
   }
 
   void _submit(EngineEvent event) {
@@ -795,6 +867,7 @@ final class MonitorController {
     attempt.closed = true;
     attempt.closeTarget = target;
     attempt.cancelSubscriptions();
+    _sourcesById[attempt.source]?.lastBackground = false;
     final engine = _rustEngines[attempt.cameraId];
     if (engine != null && !engine.disposed) {
       engine.detachAttempt(
@@ -846,6 +919,7 @@ final class MonitorController {
 
     _latestGenerationBySession[target.session] = target.generation;
     record.rustSessionId = target.session;
+    record.lastBackground = false;
     final attempt = _RustAttempt(
       epoch: epoch,
       openTarget: target,
@@ -1049,6 +1123,7 @@ final class MonitorController {
     final playback = attempt?.playback;
     if (attempt == null || attempt.closed || playback == null) return;
     final background = effect.skipFrame == EngineSkipFrame.nonRef;
+    _sourcesById[attempt.source]?.lastBackground = background;
     final engine = _rustEngines[attempt.cameraId];
     if (engine != null && !engine.disposed) {
       engine.setBackgroundFromEngine(background);
@@ -1169,21 +1244,52 @@ final class MonitorController {
       _publishDiagnostics();
     }
     final nowMs = _clock();
+    final publishedSources = <EngineId>{};
     for (final view in state.sessions) {
+      publishedSources.add(view.source);
       final latestGen = _latestGenerationBySession[view.session];
       if (latestGen != null && view.generation.compareTo(latestGen) < 0) {
         continue;
       }
       final record = _sourcesById[view.source];
       if (record == null) continue;
-      final engine = _rustEngines[record.cameraId];
-      if (engine == null || engine.disposed) continue;
+      record.rustSessionId = view.session;
+      record.lastView = view;
       final attempt = _attempts[(view.session, view.generation)];
       if (attempt != null && !attempt.closed && view.ready) {
         attempt.ready = true;
       }
+      final engine = _rustEngines[record.cameraId];
+      if (engine == null || engine.disposed) continue;
       engine.applyPublishedView(view, attempt: attempt, nowMs: nowMs);
     }
+    if (state.sessions.length < EngineLimits.maxSessions) {
+      for (final record in _sourcesById.values) {
+        if (!publishedSources.contains(record.source)) {
+          record.lastView = null;
+          record.lastBackground = false;
+          if (_activeAttemptForCamera(record.cameraId) == null) {
+            record.rustSessionId = null;
+          }
+        }
+      }
+    }
+  }
+
+  _RustAttempt? _activeAttemptForCamera(String cameraId) {
+    _RustAttempt? latest;
+    for (final attempt in _attempts.values) {
+      if (attempt.cameraId == cameraId && !attempt.closed) {
+        if (latest == null ||
+            attempt.openTarget.generation.compareTo(
+                  latest.openTarget.generation,
+                ) >
+                0) {
+          latest = attempt;
+        }
+      }
+    }
+    return latest;
   }
 
   _RustAttempt? _activeAttemptForSession(EngineId session) {
@@ -1234,6 +1340,11 @@ final class MonitorController {
     _closingAttempts.clear();
     _seenOps.clear();
     _latestGenerationBySession.clear();
+    for (final record in _sourcesById.values) {
+      record.lastView = null;
+      record.lastBackground = false;
+      record.rustSessionId = null;
+    }
 
     for (final attempt in allAttempts.values) {
       attempt.closed = true;
@@ -1271,6 +1382,7 @@ final class MonitorController {
 
   Future<void> _reconcileRollback(MonitorLayoutIntent intent) async {
     final generation = ++_legacySyncGen;
+    _updateSlotTracking(intent);
     _configureLegacyCoordinator(intent);
     final visibleSlots = _uniqueVisibleSlots(intent);
     final visibleIds = {for (final slot in visibleSlots) slot.camera.id};
@@ -1311,6 +1423,25 @@ final class MonitorController {
   }
 
   Future<void> _migrateCameraToLegacy(
+    MonitorSlotIntent slot,
+    MonitorLayoutIntent intent,
+    int generation,
+  ) {
+    final id = slot.camera.id;
+    final inFlight = _migratingCameras[id];
+    if (inFlight != null) return inFlight;
+    late final Future<void> operation;
+    operation = _runMigrateCameraToLegacy(slot, intent, generation)
+        .whenComplete(() {
+          if (identical(_migratingCameras[id], operation)) {
+            _migratingCameras.remove(id);
+          }
+        });
+    _migratingCameras[id] = operation;
+    return operation;
+  }
+
+  Future<void> _runMigrateCameraToLegacy(
     MonitorSlotIntent slot,
     MonitorLayoutIntent intent,
     int generation,
@@ -1378,6 +1509,9 @@ final class MonitorController {
       if (_metricsTrackFactory case final factory?) {
         session.attachMetrics(factory());
       }
+      if (_largestVisibleBoxForCamera(id) case final box?) {
+        session.updateRenderBox(box);
+      }
       unawaited(session.setBackground(background));
       _notifySessionsChanged();
       unawaited(session.start());
@@ -1386,6 +1520,7 @@ final class MonitorController {
 
     final existingEngine = _rustEngines[id];
     if (existingEngine != null && !existingEngine.disposed) {
+      if (existingEngine.hasLegacy) return;
       final legacy = _buildLegacyEngine(
         camera: ready.camera,
         password: ready.password,
@@ -1402,6 +1537,9 @@ final class MonitorController {
         mainStream: mainStream,
         background: background,
       );
+      if (_largestVisibleBoxForCamera(id) case final box?) {
+        legacy.updateRenderBox(box);
+      }
       _legacyMeta[id] = _LegacySessionMeta(
         camera: ready.camera,
         password: ready.password,
@@ -1434,6 +1572,9 @@ final class MonitorController {
     if (_metricsTrackFactory case final factory?) {
       session.attachMetrics(factory());
     }
+    if (_largestVisibleBoxForCamera(id) case final box?) {
+      session.updateRenderBox(box);
+    }
     unawaited(session.setBackground(background));
     _notifySessionsChanged();
     unawaited(session.start());
@@ -1449,6 +1590,7 @@ final class MonitorController {
     if (!_appActive) return;
 
     final generation = ++_legacySyncGen;
+    _updateSlotTracking(intent);
     await _pendingTeardown;
     if (_disposed || !_appActive || generation != _legacySyncGen) return;
 
@@ -1545,6 +1687,9 @@ final class MonitorController {
         meta.defaultPort == resolved.defaultPort &&
         meta.bufferMs == intent.bufferMs &&
         meta.useMainStream == mainStream) {
+      if (_largestVisibleBoxForCamera(id) case final box?) {
+        existing.updateRenderBox(box);
+      }
       return;
     }
     if (existing != null) {
@@ -1595,6 +1740,9 @@ final class MonitorController {
     );
     if (_metricsTrackFactory case final factory?) {
       session.attachMetrics(factory());
+    }
+    if (_largestVisibleBoxForCamera(id) case final box?) {
+      session.updateRenderBox(box);
     }
     unawaited(
       session.setBackground(
@@ -1822,6 +1970,8 @@ final class _SourceRecord {
   bool hasSubStream;
   int? revisionOverride;
   EngineId? rustSessionId;
+  EngineSessionView? lastView;
+  bool lastBackground = false;
 
   void updateFrom(
     MonitorSlotIntent slot, {
@@ -1975,6 +2125,7 @@ final class _RustSessionEngine extends MonitorEngine {
   int? _readyMetricsGeneration;
 
   bool get disposed => _disposed;
+  bool get hasLegacy => _legacy != null;
 
   @override
   CameraDevice? get currentCamera => _legacy?.currentCamera ?? _camera;
@@ -2028,6 +2179,60 @@ final class _RustSessionEngine extends MonitorEngine {
   void markDetached() {
     _detached = true;
     _attempt = null;
+  }
+
+  void reattach({
+    required _RustAttempt? attempt,
+    required EngineSessionView? lastView,
+    required EngineId? expectedSession,
+    required bool background,
+    required int nowMs,
+  }) {
+    if (_disposed || _legacy != null) return;
+    _background = background;
+    if (attempt != null && !attempt.closed) {
+      _attempt = attempt;
+      _generation = attempt.generationInt;
+      _mainStream = attempt.stream == EngineStreamKind.main;
+      _firstFrameLatencyMs = attempt.firstFrameLatencyMs;
+      final matchingView =
+          lastView != null &&
+          lastView.session == attempt.openTarget.session &&
+          lastView.generation == attempt.openTarget.generation;
+      if (matchingView) {
+        applyPublishedView(lastView, attempt: attempt, nowMs: nowMs);
+        return;
+      }
+      final currentPlayback = attempt.playback;
+      final videoController = currentPlayback?.videoController;
+      final renderable =
+          videoController != null &&
+          hasRenderableFrame(
+            videoRect: videoController.rect.value,
+            videoWidth: currentPlayback?.width,
+            videoHeight: currentPlayback?.height,
+          );
+      if (attempt.ready && renderable) {
+        status.value = CameraPlaybackStatus.playing;
+        firstFrameRendered.value = true;
+        _readyMetricsGeneration = attempt.generationInt;
+        _metrics.ready(
+          attempt.generationInt,
+          inputWidth: currentPlayback?.width,
+          inputHeight: currentPlayback?.height,
+        );
+      } else if (currentPlayback?.playing == true) {
+        status.value = CameraPlaybackStatus.playing;
+      } else {
+        status.value = CameraPlaybackStatus.connecting;
+      }
+      _notify();
+      return;
+    }
+    if (lastView != null &&
+        (expectedSession == null || lastView.session == expectedSession)) {
+      applyPublishedView(lastView, attempt: null, nowMs: nowMs);
+    }
   }
 
   void bindOpeningAttempt(_RustAttempt attempt) {
@@ -2099,7 +2304,14 @@ final class _RustSessionEngine extends MonitorEngine {
       _generation = viewGen;
       changed = true;
     }
-    final nextMain = view.stream == EngineStreamKind.main;
+    final currentAttempt = _attempt;
+    final effectiveStream =
+        currentAttempt != null &&
+            !currentAttempt.closed &&
+            identical(currentAttempt, attempt)
+        ? currentAttempt.stream
+        : view.stream;
+    final nextMain = effectiveStream == EngineStreamKind.main;
     if (_mainStream != nextMain) {
       _mainStream = nextMain;
       changed = true;
@@ -2149,7 +2361,6 @@ final class _RustSessionEngine extends MonitorEngine {
       changed = true;
     }
 
-    final currentAttempt = _attempt;
     final currentPlayback = currentAttempt?.playback;
     final videoController = currentPlayback?.videoController;
     final renderable =
@@ -2343,7 +2554,7 @@ final class _RustSessionEngine extends MonitorEngine {
   Future<void> start() {
     if (_disposed) return Future.value();
     if (_legacy case final legacy?) return legacy.start();
-    if (!_detached) _controller._onSessionExplicitRetry(_cameraId);
+    if (!_detached) return _controller._onSessionExplicitRetry(_cameraId);
     return Future.value();
   }
 

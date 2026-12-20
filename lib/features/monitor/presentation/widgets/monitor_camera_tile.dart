@@ -17,6 +17,8 @@ class MonitorCameraTile extends StatelessWidget {
     this.onChoose,
     this.onClone,
     this.onSwitchChannel,
+    this.slotIndex,
+    this.onRenderBoxChanged,
     this.autofocus = false,
     this.fitMode = 'smart',
     this.labelMode = 'name',
@@ -34,6 +36,8 @@ class MonitorCameraTile extends StatelessWidget {
   final VoidCallback? onChoose;
   final VoidCallback? onClone;
   final ValueChanged<String>? onSwitchChannel;
+  final int? slotIndex;
+  final ValueChanged<Size>? onRenderBoxChanged;
   final VoidCallback? onRetry;
   final bool autofocus;
   final String fitMode;
@@ -145,6 +149,8 @@ class MonitorCameraTile extends StatelessWidget {
                     _VideoLayout(
                       session: current!,
                       controller: controller,
+                      slotIndex: slotIndex,
+                      onRenderBoxChanged: onRenderBoxChanged,
                       child: _buildVideoSurface(controller),
                     )
                   else if (camera == null)
@@ -306,11 +312,15 @@ class _VideoLayout extends StatefulWidget {
   const _VideoLayout({
     required this.session,
     required this.controller,
+    this.slotIndex,
+    this.onRenderBoxChanged,
     required this.child,
   });
 
   final RtspSession session;
   final VideoController controller;
+  final int? slotIndex;
+  final ValueChanged<Size>? onRenderBoxChanged;
   final Widget child;
 
   @override
@@ -322,6 +332,7 @@ class _VideoLayoutState extends State<_VideoLayout> {
     RtspSession session,
     VideoController controller,
     int generation,
+    int? slotIndex,
     Size size,
   })?
   _lastLayout;
@@ -336,10 +347,12 @@ class _VideoLayoutState extends State<_VideoLayout> {
         final session = widget.session;
         final controller = widget.controller;
         final generation = session.generation;
+        final slotIndex = widget.slotIndex;
         final layout = (
           session: session,
           controller: controller,
           generation: generation,
+          slotIndex: slotIndex,
           size: size,
         );
         if (layout != _lastLayout) {
@@ -351,8 +364,14 @@ class _VideoLayoutState extends State<_VideoLayout> {
                   revision == _layoutRevision &&
                   identical(widget.session, session) &&
                   session.generation == generation &&
+                  widget.slotIndex == slotIndex &&
                   identical(session.videoController, controller)) {
-                session.updateRenderBox(size);
+                final onRenderBoxChanged = widget.onRenderBoxChanged;
+                if (onRenderBoxChanged != null) {
+                  onRenderBoxChanged(size);
+                } else {
+                  session.updateRenderBox(size);
+                }
               }
             });
           }

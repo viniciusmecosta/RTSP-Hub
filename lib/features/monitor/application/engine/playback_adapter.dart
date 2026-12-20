@@ -89,6 +89,8 @@ class LegacyPlaybackAdapter implements PlaybackAdapter {
   VideoController? get videoController => _videoController;
   RtspDecodeBudget? _decodeBudget;
   final _unavailableHealthProperties = <String>{};
+  final _waitCancels = <VoidCallback>{};
+  bool _closed = false;
   Future<void>? _closing;
 
   static const _protocolWhitelist = [
@@ -216,9 +218,34 @@ class LegacyPlaybackAdapter implements PlaybackAdapter {
     required bool Function() isCurrent,
     required VoidCallback onSignal,
   }) async {
+    if (_closed || !isCurrent()) return;
     final controller = _videoController!;
-    await controller.waitUntilFirstFrameRendered;
-    if (!isCurrent()) return;
+    final signaled = Completer<void>();
+    void cancelSignal() {
+      if (!signaled.isCompleted) signaled.complete();
+    }
+
+    _waitCancels.add(cancelSignal);
+    unawaited(
+      controller.waitUntilFirstFrameRendered.then(
+        (_) => cancelSignal(),
+        onError: (Object error, StackTrace stackTrace) {
+          if (!signaled.isCompleted) {
+            if (_closed || !isCurrent()) {
+              signaled.complete();
+            } else {
+              signaled.completeError(error, stackTrace);
+            }
+          }
+        },
+      ),
+    );
+    try {
+      await signaled.future;
+    } finally {
+      _waitCancels.remove(cancelSignal);
+    }
+    if (_closed || !isCurrent()) return;
     onSignal();
     bool isReady() => hasRenderableFrame(
       videoRect: controller.rect.value,
@@ -228,18 +255,28 @@ class LegacyPlaybackAdapter implements PlaybackAdapter {
     if (isReady()) return;
     final completer = Completer<void>();
     void check() {
-      if (!completer.isCompleted && (!isCurrent() || isReady())) {
+      if (!completer.isCompleted && (_closed || !isCurrent() || isReady())) {
         completer.complete();
       }
     }
 
+    _waitCancels.add(check);
     controller.rect.addListener(check);
-    final widthSub = player.stream.width.listen((_) => check());
-    final heightSub = player.stream.height.listen((_) => check());
+    final widthSub = player.stream.width.listen(
+      (_) => check(),
+      onDone: check,
+      onError: (Object _, StackTrace _) => check(),
+    );
+    final heightSub = player.stream.height.listen(
+      (_) => check(),
+      onDone: check,
+      onError: (Object _, StackTrace _) => check(),
+    );
     try {
       check();
       await completer.future;
     } finally {
+      _waitCancels.remove(check);
       controller.rect.removeListener(check);
       await widthSub.cancel();
       await heightSub.cancel();
@@ -394,7 +431,14 @@ class LegacyPlaybackAdapter implements PlaybackAdapter {
   Future<Uint8List?> screenshot() => player.screenshot();
 
   @override
-  Future<void> close() => _closing ??= _disposePlayer();
+  Future<void> close() {
+    _closed = true;
+    for (final cancel in _waitCancels.toList()) {
+      cancel();
+    }
+    _waitCancels.clear();
+    return _closing ??= _disposePlayer();
+  }
 
   Future<void> _disposePlayer() async {
     releaseDecodeBudget();

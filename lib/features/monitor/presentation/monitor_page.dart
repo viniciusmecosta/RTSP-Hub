@@ -103,8 +103,18 @@ class _MonitorPageState extends State<MonitorPage> with WidgetsBindingObserver {
     super.initState();
     _metrics = widget.metricsFactory();
     final customFactory = !identical(widget.sessionFactory, RtspSession.new);
+    final flags =
+        widget.engineFlags ??
+        (customFactory
+            ? EngineFlags(
+                texture: EngineFlags.current.texture,
+                windowsQueue: EngineFlags.current.windowsQueue,
+                engine: EngineMode.legacy,
+                adaptive: EngineFlags.current.adaptive,
+              )
+            : null);
     _controller = MonitorController(
-      flags: widget.engineFlags,
+      flags: flags,
       bridgeFactory: widget.bridgeFactory,
       clock: widget.engineClock,
       fallbackLatch: widget.fallbackLatch,
@@ -274,6 +284,7 @@ class _MonitorPageState extends State<MonitorPage> with WidgetsBindingObserver {
           rawCamera: camera,
           visible: visible,
           hasSubStream: effectiveCamera.activeChannel?.sub != null,
+          revisionOverride: store.credentialRevisionFor(camera.id),
         ),
       );
     }
@@ -554,14 +565,12 @@ class _MonitorPageState extends State<MonitorPage> with WidgetsBindingObserver {
                                     focusedIndex < from + visibleCount
                                 ? focusedIndex - from
                                 : null,
-                            children: [
-                              for (
-                                var offset = 0;
-                                offset < visibleCount;
-                                offset++
-                              )
-                                _cameraTile(slots, from + offset, cameraById),
-                            ],
+                            children: _cameraTiles(
+                              slots,
+                              from,
+                              visibleCount,
+                              cameraById,
+                            ),
                           ),
                   ),
                 ),
@@ -601,11 +610,30 @@ class _MonitorPageState extends State<MonitorPage> with WidgetsBindingObserver {
     );
   }
 
+  List<Widget> _cameraTiles(
+    List<String?> slots,
+    int from,
+    int visibleCount,
+    Map<String, CameraDevice> cameraById,
+  ) {
+    final tiles = <Widget>[];
+    var controllerSlot = 0;
+    for (var offset = 0; offset < visibleCount; offset++) {
+      final slotIndex = from + offset;
+      final id = slots[slotIndex];
+      final camera = id == null ? null : cameraById[id];
+      final wireSlot = camera == null ? null : controllerSlot++;
+      tiles.add(_cameraTile(slots, slotIndex, cameraById, wireSlot: wireSlot));
+    }
+    return tiles;
+  }
+
   Widget _cameraTile(
     List<String?> slots,
     int slotIndex,
-    Map<String, CameraDevice> cameraById,
-  ) {
+    Map<String, CameraDevice> cameraById, {
+    int? wireSlot,
+  }) {
     final store = AppScope.of(context);
     final id = slots[slotIndex];
     final camera = id == null ? null : cameraById[id];
@@ -617,6 +645,10 @@ class _MonitorPageState extends State<MonitorPage> with WidgetsBindingObserver {
       fitMode: store.config.videoFitMode,
       labelMode: store.config.monitorLabelMode,
       showMenu: false,
+      slotIndex: wireSlot,
+      onRenderBoxChanged: wireSlot == null
+          ? null
+          : (size) => _controller.resizeSlot(wireSlot, size),
       autofocus:
           DeviceEnvironmentScope.of(context).isTelevision &&
           camera != null &&
