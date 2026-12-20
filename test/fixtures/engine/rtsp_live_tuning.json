@@ -1,0 +1,410 @@
+{
+  "version": 1,
+  "policy": "rtsp_live_tuning",
+  "cases": [
+    {
+      "id": "caso_1",
+      "protocol_whitelist": [
+        "tcp",
+        "udp"
+      ],
+      "environment": {},
+      "expected_properties": {
+        "cache": "no",
+        "cache-on-disk": "no",
+        "cache-pause": "no",
+        "untimed": "yes",
+        "framedrop": "vo",
+        "vd-lavc-fast": "yes",
+        "vd-lavc-skiploopfilter": "all",
+        "video-latency-hacks": "yes",
+        "rtsp-transport": "tcp",
+        "demuxer-lavf-analyzeduration": "1",
+        "demuxer-readahead-secs": "0.2",
+        "demuxer-lavf-o": "strict=experimental,protocol_whitelist=[tcp,udp]"
+      },
+      "expected_hwdec_override": null,
+      "expected_software_video": false
+    },
+    {
+      "id": "caso_2",
+      "protocol_whitelist": [
+        "tcp",
+        "udp"
+      ],
+      "environment": {
+        "RTSP_HUB_HWDEC": "vaapi"
+      },
+      "expected_properties": {
+        "cache": "no",
+        "cache-on-disk": "no",
+        "cache-pause": "no",
+        "untimed": "yes",
+        "framedrop": "vo",
+        "vd-lavc-fast": "yes",
+        "vd-lavc-skiploopfilter": "all",
+        "video-latency-hacks": "yes",
+        "rtsp-transport": "tcp",
+        "demuxer-lavf-analyzeduration": "1",
+        "demuxer-readahead-secs": "0.2",
+        "demuxer-lavf-o": "strict=experimental,protocol_whitelist=[tcp,udp]"
+      },
+      "expected_hwdec_override": "vaapi",
+      "expected_software_video": false
+    },
+    {
+      "id": "caso_3",
+      "protocol_whitelist": [
+        "tcp",
+        "udp"
+      ],
+      "environment": {
+        "RTSP_HUB_HWDEC": "  no  "
+      },
+      "expected_properties": {
+        "cache": "no",
+        "cache-on-disk": "no",
+        "cache-pause": "no",
+        "untimed": "yes",
+        "framedrop": "vo",
+        "vd-lavc-fast": "yes",
+        "vd-lavc-skiploopfilter": "all",
+        "video-latency-hacks": "yes",
+        "rtsp-transport": "tcp",
+        "demuxer-lavf-analyzeduration": "1",
+        "demuxer-readahead-secs": "0.2",
+        "demuxer-lavf-o": "strict=experimental,protocol_whitelist=[tcp,udp]"
+      },
+      "expected_hwdec_override": "no",
+      "expected_software_video": false
+    },
+    {
+      "id": "caso_4",
+      "protocol_whitelist": [
+        "tcp",
+        "udp"
+      ],
+      "environment": {
+        "RTSP_HUB_HWDEC": "   "
+      },
+      "expected_properties": {
+        "cache": "no",
+        "cache-on-disk": "no",
+        "cache-pause": "no",
+        "untimed": "yes",
+        "framedrop": "vo",
+        "vd-lavc-fast": "yes",
+        "vd-lavc-skiploopfilter": "all",
+        "video-latency-hacks": "yes",
+        "rtsp-transport": "tcp",
+        "demuxer-lavf-analyzeduration": "1",
+        "demuxer-readahead-secs": "0.2",
+        "demuxer-lavf-o": "strict=experimental,protocol_whitelist=[tcp,udp]"
+      },
+      "expected_hwdec_override": null,
+      "expected_software_video": false
+    },
+    {
+      "id": "caso_5",
+      "protocol_whitelist": [
+        "tcp",
+        "udp"
+      ],
+      "environment": {
+        "RTSP_HUB_SOFTWARE_VIDEO": "1"
+      },
+      "expected_properties": {
+        "cache": "no",
+        "cache-on-disk": "no",
+        "cache-pause": "no",
+        "untimed": "yes",
+        "framedrop": "vo",
+        "vd-lavc-fast": "yes",
+        "vd-lavc-skiploopfilter": "all",
+        "video-latency-hacks": "yes",
+        "rtsp-transport": "tcp",
+        "demuxer-lavf-analyzeduration": "1",
+        "demuxer-readahead-secs": "0.2",
+        "demuxer-lavf-o": "strict=experimental,protocol_whitelist=[tcp,udp]"
+      },
+      "expected_hwdec_override": null,
+      "expected_software_video": true
+    },
+    {
+      "id": "caso_6",
+      "protocol_whitelist": [
+        "tcp",
+        "udp"
+      ],
+      "environment": {
+        "RTSP_HUB_SOFTWARE_VIDEO": " 1 "
+      },
+      "expected_properties": {
+        "cache": "no",
+        "cache-on-disk": "no",
+        "cache-pause": "no",
+        "untimed": "yes",
+        "framedrop": "vo",
+        "vd-lavc-fast": "yes",
+        "vd-lavc-skiploopfilter": "all",
+        "video-latency-hacks": "yes",
+        "rtsp-transport": "tcp",
+        "demuxer-lavf-analyzeduration": "1",
+        "demuxer-readahead-secs": "0.2",
+        "demuxer-lavf-o": "strict=experimental,protocol_whitelist=[tcp,udp]"
+      },
+      "expected_hwdec_override": null,
+      "expected_software_video": true
+    },
+    {
+      "id": "caso_7",
+      "protocol_whitelist": [
+        "tcp",
+        "udp"
+      ],
+      "environment": {
+        "RTSP_HUB_SOFTWARE_VIDEO": "0"
+      },
+      "expected_properties": {
+        "cache": "no",
+        "cache-on-disk": "no",
+        "cache-pause": "no",
+        "untimed": "yes",
+        "framedrop": "vo",
+        "vd-lavc-fast": "yes",
+        "vd-lavc-skiploopfilter": "all",
+        "video-latency-hacks": "yes",
+        "rtsp-transport": "tcp",
+        "demuxer-lavf-analyzeduration": "1",
+        "demuxer-readahead-secs": "0.2",
+        "demuxer-lavf-o": "strict=experimental,protocol_whitelist=[tcp,udp]"
+      },
+      "expected_hwdec_override": null,
+      "expected_software_video": false
+    },
+    {
+      "id": "caso_8",
+      "protocol_whitelist": [
+        "tcp",
+        "udp"
+      ],
+      "environment": {
+        "RTSP_HUB_SOFTWARE_VIDEO": "true"
+      },
+      "expected_properties": {
+        "cache": "no",
+        "cache-on-disk": "no",
+        "cache-pause": "no",
+        "untimed": "yes",
+        "framedrop": "vo",
+        "vd-lavc-fast": "yes",
+        "vd-lavc-skiploopfilter": "all",
+        "video-latency-hacks": "yes",
+        "rtsp-transport": "tcp",
+        "demuxer-lavf-analyzeduration": "1",
+        "demuxer-readahead-secs": "0.2",
+        "demuxer-lavf-o": "strict=experimental,protocol_whitelist=[tcp,udp]"
+      },
+      "expected_hwdec_override": null,
+      "expected_software_video": false
+    },
+    {
+      "id": "caso_9",
+      "protocol_whitelist": [
+        "tcp"
+      ],
+      "environment": {},
+      "expected_properties": {
+        "cache": "no",
+        "cache-on-disk": "no",
+        "cache-pause": "no",
+        "untimed": "yes",
+        "framedrop": "vo",
+        "vd-lavc-fast": "yes",
+        "vd-lavc-skiploopfilter": "all",
+        "video-latency-hacks": "yes",
+        "rtsp-transport": "tcp",
+        "demuxer-lavf-analyzeduration": "1",
+        "demuxer-readahead-secs": "0.2",
+        "demuxer-lavf-o": "strict=experimental,protocol_whitelist=[tcp]"
+      },
+      "expected_hwdec_override": null,
+      "expected_software_video": false
+    },
+    {
+      "id": "caso_10",
+      "protocol_whitelist": [
+        "tcp"
+      ],
+      "environment": {
+        "RTSP_HUB_HWDEC": "vaapi"
+      },
+      "expected_properties": {
+        "cache": "no",
+        "cache-on-disk": "no",
+        "cache-pause": "no",
+        "untimed": "yes",
+        "framedrop": "vo",
+        "vd-lavc-fast": "yes",
+        "vd-lavc-skiploopfilter": "all",
+        "video-latency-hacks": "yes",
+        "rtsp-transport": "tcp",
+        "demuxer-lavf-analyzeduration": "1",
+        "demuxer-readahead-secs": "0.2",
+        "demuxer-lavf-o": "strict=experimental,protocol_whitelist=[tcp]"
+      },
+      "expected_hwdec_override": "vaapi",
+      "expected_software_video": false
+    },
+    {
+      "id": "caso_11",
+      "protocol_whitelist": [
+        "tcp"
+      ],
+      "environment": {
+        "RTSP_HUB_HWDEC": "  no  "
+      },
+      "expected_properties": {
+        "cache": "no",
+        "cache-on-disk": "no",
+        "cache-pause": "no",
+        "untimed": "yes",
+        "framedrop": "vo",
+        "vd-lavc-fast": "yes",
+        "vd-lavc-skiploopfilter": "all",
+        "video-latency-hacks": "yes",
+        "rtsp-transport": "tcp",
+        "demuxer-lavf-analyzeduration": "1",
+        "demuxer-readahead-secs": "0.2",
+        "demuxer-lavf-o": "strict=experimental,protocol_whitelist=[tcp]"
+      },
+      "expected_hwdec_override": "no",
+      "expected_software_video": false
+    },
+    {
+      "id": "caso_12",
+      "protocol_whitelist": [
+        "tcp"
+      ],
+      "environment": {
+        "RTSP_HUB_HWDEC": "   "
+      },
+      "expected_properties": {
+        "cache": "no",
+        "cache-on-disk": "no",
+        "cache-pause": "no",
+        "untimed": "yes",
+        "framedrop": "vo",
+        "vd-lavc-fast": "yes",
+        "vd-lavc-skiploopfilter": "all",
+        "video-latency-hacks": "yes",
+        "rtsp-transport": "tcp",
+        "demuxer-lavf-analyzeduration": "1",
+        "demuxer-readahead-secs": "0.2",
+        "demuxer-lavf-o": "strict=experimental,protocol_whitelist=[tcp]"
+      },
+      "expected_hwdec_override": null,
+      "expected_software_video": false
+    },
+    {
+      "id": "caso_13",
+      "protocol_whitelist": [
+        "tcp"
+      ],
+      "environment": {
+        "RTSP_HUB_SOFTWARE_VIDEO": "1"
+      },
+      "expected_properties": {
+        "cache": "no",
+        "cache-on-disk": "no",
+        "cache-pause": "no",
+        "untimed": "yes",
+        "framedrop": "vo",
+        "vd-lavc-fast": "yes",
+        "vd-lavc-skiploopfilter": "all",
+        "video-latency-hacks": "yes",
+        "rtsp-transport": "tcp",
+        "demuxer-lavf-analyzeduration": "1",
+        "demuxer-readahead-secs": "0.2",
+        "demuxer-lavf-o": "strict=experimental,protocol_whitelist=[tcp]"
+      },
+      "expected_hwdec_override": null,
+      "expected_software_video": true
+    },
+    {
+      "id": "caso_14",
+      "protocol_whitelist": [
+        "tcp"
+      ],
+      "environment": {
+        "RTSP_HUB_SOFTWARE_VIDEO": " 1 "
+      },
+      "expected_properties": {
+        "cache": "no",
+        "cache-on-disk": "no",
+        "cache-pause": "no",
+        "untimed": "yes",
+        "framedrop": "vo",
+        "vd-lavc-fast": "yes",
+        "vd-lavc-skiploopfilter": "all",
+        "video-latency-hacks": "yes",
+        "rtsp-transport": "tcp",
+        "demuxer-lavf-analyzeduration": "1",
+        "demuxer-readahead-secs": "0.2",
+        "demuxer-lavf-o": "strict=experimental,protocol_whitelist=[tcp]"
+      },
+      "expected_hwdec_override": null,
+      "expected_software_video": true
+    },
+    {
+      "id": "caso_15",
+      "protocol_whitelist": [
+        "tcp"
+      ],
+      "environment": {
+        "RTSP_HUB_SOFTWARE_VIDEO": "0"
+      },
+      "expected_properties": {
+        "cache": "no",
+        "cache-on-disk": "no",
+        "cache-pause": "no",
+        "untimed": "yes",
+        "framedrop": "vo",
+        "vd-lavc-fast": "yes",
+        "vd-lavc-skiploopfilter": "all",
+        "video-latency-hacks": "yes",
+        "rtsp-transport": "tcp",
+        "demuxer-lavf-analyzeduration": "1",
+        "demuxer-readahead-secs": "0.2",
+        "demuxer-lavf-o": "strict=experimental,protocol_whitelist=[tcp]"
+      },
+      "expected_hwdec_override": null,
+      "expected_software_video": false
+    },
+    {
+      "id": "caso_16",
+      "protocol_whitelist": [
+        "tcp"
+      ],
+      "environment": {
+        "RTSP_HUB_SOFTWARE_VIDEO": "true"
+      },
+      "expected_properties": {
+        "cache": "no",
+        "cache-on-disk": "no",
+        "cache-pause": "no",
+        "untimed": "yes",
+        "framedrop": "vo",
+        "vd-lavc-fast": "yes",
+        "vd-lavc-skiploopfilter": "all",
+        "video-latency-hacks": "yes",
+        "rtsp-transport": "tcp",
+        "demuxer-lavf-analyzeduration": "1",
+        "demuxer-readahead-secs": "0.2",
+        "demuxer-lavf-o": "strict=experimental,protocol_whitelist=[tcp]"
+      },
+      "expected_hwdec_override": null,
+      "expected_software_video": false
+    }
+  ]
+}

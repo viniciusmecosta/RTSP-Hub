@@ -1,0 +1,246 @@
+{
+  "version": 1,
+  "policy": "reconnect_policy",
+  "cases": [
+    {
+      "id": "f0_j0",
+      "consecutive_failures": 0,
+      "jitter_permille": 0,
+      "expected_delay_ms": 2000
+    },
+    {
+      "id": "f0_j500",
+      "consecutive_failures": 0,
+      "jitter_permille": 500,
+      "expected_delay_ms": 2200
+    },
+    {
+      "id": "f0_j1000",
+      "consecutive_failures": 0,
+      "jitter_permille": 1000,
+      "expected_delay_ms": 2400
+    },
+    {
+      "id": "f0_j-200",
+      "consecutive_failures": 0,
+      "jitter_permille": -200,
+      "expected_delay_ms": 2000
+    },
+    {
+      "id": "f0_j1500",
+      "consecutive_failures": 0,
+      "jitter_permille": 1500,
+      "expected_delay_ms": 2400
+    },
+    {
+      "id": "f1_j0",
+      "consecutive_failures": 1,
+      "jitter_permille": 0,
+      "expected_delay_ms": 2000
+    },
+    {
+      "id": "f1_j500",
+      "consecutive_failures": 1,
+      "jitter_permille": 500,
+      "expected_delay_ms": 2200
+    },
+    {
+      "id": "f1_j1000",
+      "consecutive_failures": 1,
+      "jitter_permille": 1000,
+      "expected_delay_ms": 2400
+    },
+    {
+      "id": "f1_j-200",
+      "consecutive_failures": 1,
+      "jitter_permille": -200,
+      "expected_delay_ms": 2000
+    },
+    {
+      "id": "f1_j1500",
+      "consecutive_failures": 1,
+      "jitter_permille": 1500,
+      "expected_delay_ms": 2400
+    },
+    {
+      "id": "f2_j0",
+      "consecutive_failures": 2,
+      "jitter_permille": 0,
+      "expected_delay_ms": 3400
+    },
+    {
+      "id": "f2_j500",
+      "consecutive_failures": 2,
+      "jitter_permille": 500,
+      "expected_delay_ms": 3740
+    },
+    {
+      "id": "f2_j1000",
+      "consecutive_failures": 2,
+      "jitter_permille": 1000,
+      "expected_delay_ms": 4080
+    },
+    {
+      "id": "f2_j-200",
+      "consecutive_failures": 2,
+      "jitter_permille": -200,
+      "expected_delay_ms": 3400
+    },
+    {
+      "id": "f2_j1500",
+      "consecutive_failures": 2,
+      "jitter_permille": 1500,
+      "expected_delay_ms": 4080
+    },
+    {
+      "id": "f3_j0",
+      "consecutive_failures": 3,
+      "jitter_permille": 0,
+      "expected_delay_ms": 5780
+    },
+    {
+      "id": "f3_j500",
+      "consecutive_failures": 3,
+      "jitter_permille": 500,
+      "expected_delay_ms": 6358
+    },
+    {
+      "id": "f3_j1000",
+      "consecutive_failures": 3,
+      "jitter_permille": 1000,
+      "expected_delay_ms": 6936
+    },
+    {
+      "id": "f3_j-200",
+      "consecutive_failures": 3,
+      "jitter_permille": -200,
+      "expected_delay_ms": 5780
+    },
+    {
+      "id": "f3_j1500",
+      "consecutive_failures": 3,
+      "jitter_permille": 1500,
+      "expected_delay_ms": 6936
+    },
+    {
+      "id": "f5_j0",
+      "consecutive_failures": 5,
+      "jitter_permille": 0,
+      "expected_delay_ms": 16704
+    },
+    {
+      "id": "f5_j500",
+      "consecutive_failures": 5,
+      "jitter_permille": 500,
+      "expected_delay_ms": 17454
+    },
+    {
+      "id": "f5_j1000",
+      "consecutive_failures": 5,
+      "jitter_permille": 1000,
+      "expected_delay_ms": 18204
+    },
+    {
+      "id": "f5_j-200",
+      "consecutive_failures": 5,
+      "jitter_permille": -200,
+      "expected_delay_ms": 16704
+    },
+    {
+      "id": "f5_j1500",
+      "consecutive_failures": 5,
+      "jitter_permille": 1500,
+      "expected_delay_ms": 18204
+    },
+    {
+      "id": "f10_j0",
+      "consecutive_failures": 10,
+      "jitter_permille": 0,
+      "expected_delay_ms": 30000
+    },
+    {
+      "id": "f10_j500",
+      "consecutive_failures": 10,
+      "jitter_permille": 500,
+      "expected_delay_ms": 30000
+    },
+    {
+      "id": "f10_j1000",
+      "consecutive_failures": 10,
+      "jitter_permille": 1000,
+      "expected_delay_ms": 30000
+    },
+    {
+      "id": "f10_j-200",
+      "consecutive_failures": 10,
+      "jitter_permille": -200,
+      "expected_delay_ms": 30000
+    },
+    {
+      "id": "f10_j1500",
+      "consecutive_failures": 10,
+      "jitter_permille": 1500,
+      "expected_delay_ms": 30000
+    },
+    {
+      "id": "f50_j0",
+      "consecutive_failures": 50,
+      "jitter_permille": 0,
+      "expected_delay_ms": 30000
+    },
+    {
+      "id": "f50_j500",
+      "consecutive_failures": 50,
+      "jitter_permille": 500,
+      "expected_delay_ms": 30000
+    },
+    {
+      "id": "f50_j1000",
+      "consecutive_failures": 50,
+      "jitter_permille": 1000,
+      "expected_delay_ms": 30000
+    },
+    {
+      "id": "f50_j-200",
+      "consecutive_failures": 50,
+      "jitter_permille": -200,
+      "expected_delay_ms": 30000
+    },
+    {
+      "id": "f50_j1500",
+      "consecutive_failures": 50,
+      "jitter_permille": 1500,
+      "expected_delay_ms": 30000
+    },
+    {
+      "id": "f1000_j0",
+      "consecutive_failures": 1000,
+      "jitter_permille": 0,
+      "expected_delay_ms": 30000
+    },
+    {
+      "id": "f1000_j500",
+      "consecutive_failures": 1000,
+      "jitter_permille": 500,
+      "expected_delay_ms": 30000
+    },
+    {
+      "id": "f1000_j1000",
+      "consecutive_failures": 1000,
+      "jitter_permille": 1000,
+      "expected_delay_ms": 30000
+    },
+    {
+      "id": "f1000_j-200",
+      "consecutive_failures": 1000,
+      "jitter_permille": -200,
+      "expected_delay_ms": 30000
+    },
+    {
+      "id": "f1000_j1500",
+      "consecutive_failures": 1000,
+      "jitter_permille": 1500,
+      "expected_delay_ms": 30000
+    }
+  ]
+}

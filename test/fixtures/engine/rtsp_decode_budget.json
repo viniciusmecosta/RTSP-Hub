@@ -1,0 +1,154 @@
+{
+  "version": 1,
+  "policy": "rtsp_decode_budget",
+  "cases": [
+    {
+      "id": "ok_alterna",
+      "apply": "ok",
+      "steps": [
+        {
+          "op": "set_background",
+          "value": true,
+          "expected_calls": [
+            "nonref"
+          ]
+        },
+        {
+          "op": "set_background",
+          "value": false,
+          "expected_calls": [
+            "nonref",
+            "default"
+          ]
+        },
+        {
+          "op": "set_background",
+          "value": true,
+          "expected_calls": [
+            "nonref",
+            "default",
+            "nonref"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "repetido_nao_reaplica",
+      "apply": "ok",
+      "steps": [
+        {
+          "op": "set_background",
+          "value": true,
+          "expected_calls": [
+            "nonref"
+          ]
+        },
+        {
+          "op": "set_background",
+          "value": true,
+          "expected_calls": [
+            "nonref"
+          ]
+        },
+        {
+          "op": "set_background",
+          "value": false,
+          "expected_calls": [
+            "nonref",
+            "default"
+          ]
+        },
+        {
+          "op": "set_background",
+          "value": false,
+          "expected_calls": [
+            "nonref",
+            "default"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "falha_nao_registra_e_repete",
+      "apply": "throw",
+      "steps": [
+        {
+          "op": "set_background",
+          "value": true,
+          "expected_calls": [
+            "nonref"
+          ]
+        },
+        {
+          "op": "set_background",
+          "value": true,
+          "expected_calls": [
+            "nonref",
+            "nonref"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "timeout_de_750ms",
+      "apply": "hang",
+      "steps": [
+        {
+          "op": "set_background",
+          "value": true,
+          "expected_calls": [
+            "nonref"
+          ]
+        },
+        {
+          "op": "elapse",
+          "ms": 749,
+          "expected_calls": [
+            "nonref"
+          ]
+        },
+        {
+          "op": "elapse",
+          "ms": 1,
+          "expected_calls": [
+            "nonref"
+          ]
+        },
+        {
+          "op": "set_background",
+          "value": true,
+          "expected_calls": [
+            "nonref",
+            "nonref"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "dispose_antes_de_aplicar",
+      "apply": "ok",
+      "steps": [
+        {
+          "op": "set_background",
+          "value": true,
+          "expected_calls": [
+            "nonref"
+          ]
+        },
+        {
+          "op": "dispose",
+          "expected_calls": [
+            "nonref"
+          ]
+        },
+        {
+          "op": "set_background",
+          "value": false,
+          "expected_calls": [
+            "nonref"
+          ]
+        }
+      ]
+    }
+  ]
+}

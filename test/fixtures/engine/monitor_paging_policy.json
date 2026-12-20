@@ -1,0 +1,706 @@
+{
+  "version": 1,
+  "policy": "monitor_paging_policy",
+  "cases": [
+    {
+      "id": "desktop_p-2_n0",
+      "television": false,
+      "preference": -2,
+      "camera_count": 0,
+      "expected_page_size": 1
+    },
+    {
+      "id": "desktop_p-2_n1",
+      "television": false,
+      "preference": -2,
+      "camera_count": 1,
+      "expected_page_size": 1
+    },
+    {
+      "id": "desktop_p-2_n3",
+      "television": false,
+      "preference": -2,
+      "camera_count": 3,
+      "expected_page_size": 3
+    },
+    {
+      "id": "desktop_p-2_n5",
+      "television": false,
+      "preference": -2,
+      "camera_count": 5,
+      "expected_page_size": 5
+    },
+    {
+      "id": "desktop_p-2_n12",
+      "television": false,
+      "preference": -2,
+      "camera_count": 12,
+      "expected_page_size": 12
+    },
+    {
+      "id": "desktop_p-1_n0",
+      "television": false,
+      "preference": -1,
+      "camera_count": 0,
+      "expected_page_size": 1
+    },
+    {
+      "id": "desktop_p-1_n1",
+      "television": false,
+      "preference": -1,
+      "camera_count": 1,
+      "expected_page_size": 1
+    },
+    {
+      "id": "desktop_p-1_n3",
+      "television": false,
+      "preference": -1,
+      "camera_count": 3,
+      "expected_page_size": 3
+    },
+    {
+      "id": "desktop_p-1_n5",
+      "television": false,
+      "preference": -1,
+      "camera_count": 5,
+      "expected_page_size": 5
+    },
+    {
+      "id": "desktop_p-1_n12",
+      "television": false,
+      "preference": -1,
+      "camera_count": 12,
+      "expected_page_size": 12
+    },
+    {
+      "id": "desktop_p0_n0",
+      "television": false,
+      "preference": 0,
+      "camera_count": 0,
+      "expected_page_size": 1
+    },
+    {
+      "id": "desktop_p0_n1",
+      "television": false,
+      "preference": 0,
+      "camera_count": 1,
+      "expected_page_size": 1
+    },
+    {
+      "id": "desktop_p0_n3",
+      "television": false,
+      "preference": 0,
+      "camera_count": 3,
+      "expected_page_size": 3
+    },
+    {
+      "id": "desktop_p0_n5",
+      "television": false,
+      "preference": 0,
+      "camera_count": 5,
+      "expected_page_size": 5
+    },
+    {
+      "id": "desktop_p0_n12",
+      "television": false,
+      "preference": 0,
+      "camera_count": 12,
+      "expected_page_size": 12
+    },
+    {
+      "id": "desktop_p1_n0",
+      "television": false,
+      "preference": 1,
+      "camera_count": 0,
+      "expected_page_size": 1
+    },
+    {
+      "id": "desktop_p1_n1",
+      "television": false,
+      "preference": 1,
+      "camera_count": 1,
+      "expected_page_size": 1
+    },
+    {
+      "id": "desktop_p1_n3",
+      "television": false,
+      "preference": 1,
+      "camera_count": 3,
+      "expected_page_size": 1
+    },
+    {
+      "id": "desktop_p1_n5",
+      "television": false,
+      "preference": 1,
+      "camera_count": 5,
+      "expected_page_size": 1
+    },
+    {
+      "id": "desktop_p1_n12",
+      "television": false,
+      "preference": 1,
+      "camera_count": 12,
+      "expected_page_size": 1
+    },
+    {
+      "id": "desktop_p2_n0",
+      "television": false,
+      "preference": 2,
+      "camera_count": 0,
+      "expected_page_size": 1
+    },
+    {
+      "id": "desktop_p2_n1",
+      "television": false,
+      "preference": 2,
+      "camera_count": 1,
+      "expected_page_size": 1
+    },
+    {
+      "id": "desktop_p2_n3",
+      "television": false,
+      "preference": 2,
+      "camera_count": 3,
+      "expected_page_size": 2
+    },
+    {
+      "id": "desktop_p2_n5",
+      "television": false,
+      "preference": 2,
+      "camera_count": 5,
+      "expected_page_size": 2
+    },
+    {
+      "id": "desktop_p2_n12",
+      "television": false,
+      "preference": 2,
+      "camera_count": 12,
+      "expected_page_size": 2
+    },
+    {
+      "id": "desktop_p4_n0",
+      "television": false,
+      "preference": 4,
+      "camera_count": 0,
+      "expected_page_size": 1
+    },
+    {
+      "id": "desktop_p4_n1",
+      "television": false,
+      "preference": 4,
+      "camera_count": 1,
+      "expected_page_size": 1
+    },
+    {
+      "id": "desktop_p4_n3",
+      "television": false,
+      "preference": 4,
+      "camera_count": 3,
+      "expected_page_size": 3
+    },
+    {
+      "id": "desktop_p4_n5",
+      "television": false,
+      "preference": 4,
+      "camera_count": 5,
+      "expected_page_size": 4
+    },
+    {
+      "id": "desktop_p4_n12",
+      "television": false,
+      "preference": 4,
+      "camera_count": 12,
+      "expected_page_size": 4
+    },
+    {
+      "id": "desktop_p6_n0",
+      "television": false,
+      "preference": 6,
+      "camera_count": 0,
+      "expected_page_size": 1
+    },
+    {
+      "id": "desktop_p6_n1",
+      "television": false,
+      "preference": 6,
+      "camera_count": 1,
+      "expected_page_size": 1
+    },
+    {
+      "id": "desktop_p6_n3",
+      "television": false,
+      "preference": 6,
+      "camera_count": 3,
+      "expected_page_size": 3
+    },
+    {
+      "id": "desktop_p6_n5",
+      "television": false,
+      "preference": 6,
+      "camera_count": 5,
+      "expected_page_size": 5
+    },
+    {
+      "id": "desktop_p6_n12",
+      "television": false,
+      "preference": 6,
+      "camera_count": 12,
+      "expected_page_size": 6
+    },
+    {
+      "id": "desktop_p9_n0",
+      "television": false,
+      "preference": 9,
+      "camera_count": 0,
+      "expected_page_size": 1
+    },
+    {
+      "id": "desktop_p9_n1",
+      "television": false,
+      "preference": 9,
+      "camera_count": 1,
+      "expected_page_size": 1
+    },
+    {
+      "id": "desktop_p9_n3",
+      "television": false,
+      "preference": 9,
+      "camera_count": 3,
+      "expected_page_size": 3
+    },
+    {
+      "id": "desktop_p9_n5",
+      "television": false,
+      "preference": 9,
+      "camera_count": 5,
+      "expected_page_size": 5
+    },
+    {
+      "id": "desktop_p9_n12",
+      "television": false,
+      "preference": 9,
+      "camera_count": 12,
+      "expected_page_size": 9
+    },
+    {
+      "id": "desktop_p16_n0",
+      "television": false,
+      "preference": 16,
+      "camera_count": 0,
+      "expected_page_size": 1
+    },
+    {
+      "id": "desktop_p16_n1",
+      "television": false,
+      "preference": 16,
+      "camera_count": 1,
+      "expected_page_size": 1
+    },
+    {
+      "id": "desktop_p16_n3",
+      "television": false,
+      "preference": 16,
+      "camera_count": 3,
+      "expected_page_size": 3
+    },
+    {
+      "id": "desktop_p16_n5",
+      "television": false,
+      "preference": 16,
+      "camera_count": 5,
+      "expected_page_size": 5
+    },
+    {
+      "id": "desktop_p16_n12",
+      "television": false,
+      "preference": 16,
+      "camera_count": 12,
+      "expected_page_size": 12
+    },
+    {
+      "id": "desktop_p3_n0",
+      "television": false,
+      "preference": 3,
+      "camera_count": 0,
+      "expected_page_size": 1
+    },
+    {
+      "id": "desktop_p3_n1",
+      "television": false,
+      "preference": 3,
+      "camera_count": 1,
+      "expected_page_size": 1
+    },
+    {
+      "id": "desktop_p3_n3",
+      "television": false,
+      "preference": 3,
+      "camera_count": 3,
+      "expected_page_size": 3
+    },
+    {
+      "id": "desktop_p3_n5",
+      "television": false,
+      "preference": 3,
+      "camera_count": 5,
+      "expected_page_size": 5
+    },
+    {
+      "id": "desktop_p3_n12",
+      "television": false,
+      "preference": 3,
+      "camera_count": 12,
+      "expected_page_size": 12
+    },
+    {
+      "id": "tv_p-2_n0",
+      "television": true,
+      "preference": -2,
+      "camera_count": 0,
+      "expected_page_size": 1
+    },
+    {
+      "id": "tv_p-2_n1",
+      "television": true,
+      "preference": -2,
+      "camera_count": 1,
+      "expected_page_size": 1
+    },
+    {
+      "id": "tv_p-2_n3",
+      "television": true,
+      "preference": -2,
+      "camera_count": 3,
+      "expected_page_size": 3
+    },
+    {
+      "id": "tv_p-2_n5",
+      "television": true,
+      "preference": -2,
+      "camera_count": 5,
+      "expected_page_size": 4
+    },
+    {
+      "id": "tv_p-2_n12",
+      "television": true,
+      "preference": -2,
+      "camera_count": 12,
+      "expected_page_size": 4
+    },
+    {
+      "id": "tv_p-1_n0",
+      "television": true,
+      "preference": -1,
+      "camera_count": 0,
+      "expected_page_size": 1
+    },
+    {
+      "id": "tv_p-1_n1",
+      "television": true,
+      "preference": -1,
+      "camera_count": 1,
+      "expected_page_size": 1
+    },
+    {
+      "id": "tv_p-1_n3",
+      "television": true,
+      "preference": -1,
+      "camera_count": 3,
+      "expected_page_size": 3
+    },
+    {
+      "id": "tv_p-1_n5",
+      "television": true,
+      "preference": -1,
+      "camera_count": 5,
+      "expected_page_size": 5
+    },
+    {
+      "id": "tv_p-1_n12",
+      "television": true,
+      "preference": -1,
+      "camera_count": 12,
+      "expected_page_size": 12
+    },
+    {
+      "id": "tv_p0_n0",
+      "television": true,
+      "preference": 0,
+      "camera_count": 0,
+      "expected_page_size": 1
+    },
+    {
+      "id": "tv_p0_n1",
+      "television": true,
+      "preference": 0,
+      "camera_count": 1,
+      "expected_page_size": 1
+    },
+    {
+      "id": "tv_p0_n3",
+      "television": true,
+      "preference": 0,
+      "camera_count": 3,
+      "expected_page_size": 3
+    },
+    {
+      "id": "tv_p0_n5",
+      "television": true,
+      "preference": 0,
+      "camera_count": 5,
+      "expected_page_size": 4
+    },
+    {
+      "id": "tv_p0_n12",
+      "television": true,
+      "preference": 0,
+      "camera_count": 12,
+      "expected_page_size": 4
+    },
+    {
+      "id": "tv_p1_n0",
+      "television": true,
+      "preference": 1,
+      "camera_count": 0,
+      "expected_page_size": 1
+    },
+    {
+      "id": "tv_p1_n1",
+      "television": true,
+      "preference": 1,
+      "camera_count": 1,
+      "expected_page_size": 1
+    },
+    {
+      "id": "tv_p1_n3",
+      "television": true,
+      "preference": 1,
+      "camera_count": 3,
+      "expected_page_size": 1
+    },
+    {
+      "id": "tv_p1_n5",
+      "television": true,
+      "preference": 1,
+      "camera_count": 5,
+      "expected_page_size": 1
+    },
+    {
+      "id": "tv_p1_n12",
+      "television": true,
+      "preference": 1,
+      "camera_count": 12,
+      "expected_page_size": 1
+    },
+    {
+      "id": "tv_p2_n0",
+      "television": true,
+      "preference": 2,
+      "camera_count": 0,
+      "expected_page_size": 1
+    },
+    {
+      "id": "tv_p2_n1",
+      "television": true,
+      "preference": 2,
+      "camera_count": 1,
+      "expected_page_size": 1
+    },
+    {
+      "id": "tv_p2_n3",
+      "television": true,
+      "preference": 2,
+      "camera_count": 3,
+      "expected_page_size": 2
+    },
+    {
+      "id": "tv_p2_n5",
+      "television": true,
+      "preference": 2,
+      "camera_count": 5,
+      "expected_page_size": 2
+    },
+    {
+      "id": "tv_p2_n12",
+      "television": true,
+      "preference": 2,
+      "camera_count": 12,
+      "expected_page_size": 2
+    },
+    {
+      "id": "tv_p4_n0",
+      "television": true,
+      "preference": 4,
+      "camera_count": 0,
+      "expected_page_size": 1
+    },
+    {
+      "id": "tv_p4_n1",
+      "television": true,
+      "preference": 4,
+      "camera_count": 1,
+      "expected_page_size": 1
+    },
+    {
+      "id": "tv_p4_n3",
+      "television": true,
+      "preference": 4,
+      "camera_count": 3,
+      "expected_page_size": 3
+    },
+    {
+      "id": "tv_p4_n5",
+      "television": true,
+      "preference": 4,
+      "camera_count": 5,
+      "expected_page_size": 4
+    },
+    {
+      "id": "tv_p4_n12",
+      "television": true,
+      "preference": 4,
+      "camera_count": 12,
+      "expected_page_size": 4
+    },
+    {
+      "id": "tv_p6_n0",
+      "television": true,
+      "preference": 6,
+      "camera_count": 0,
+      "expected_page_size": 1
+    },
+    {
+      "id": "tv_p6_n1",
+      "television": true,
+      "preference": 6,
+      "camera_count": 1,
+      "expected_page_size": 1
+    },
+    {
+      "id": "tv_p6_n3",
+      "television": true,
+      "preference": 6,
+      "camera_count": 3,
+      "expected_page_size": 3
+    },
+    {
+      "id": "tv_p6_n5",
+      "television": true,
+      "preference": 6,
+      "camera_count": 5,
+      "expected_page_size": 5
+    },
+    {
+      "id": "tv_p6_n12",
+      "television": true,
+      "preference": 6,
+      "camera_count": 12,
+      "expected_page_size": 6
+    },
+    {
+      "id": "tv_p9_n0",
+      "television": true,
+      "preference": 9,
+      "camera_count": 0,
+      "expected_page_size": 1
+    },
+    {
+      "id": "tv_p9_n1",
+      "television": true,
+      "preference": 9,
+      "camera_count": 1,
+      "expected_page_size": 1
+    },
+    {
+      "id": "tv_p9_n3",
+      "television": true,
+      "preference": 9,
+      "camera_count": 3,
+      "expected_page_size": 3
+    },
+    {
+      "id": "tv_p9_n5",
+      "television": true,
+      "preference": 9,
+      "camera_count": 5,
+      "expected_page_size": 5
+    },
+    {
+      "id": "tv_p9_n12",
+      "television": true,
+      "preference": 9,
+      "camera_count": 12,
+      "expected_page_size": 9
+    },
+    {
+      "id": "tv_p16_n0",
+      "television": true,
+      "preference": 16,
+      "camera_count": 0,
+      "expected_page_size": 1
+    },
+    {
+      "id": "tv_p16_n1",
+      "television": true,
+      "preference": 16,
+      "camera_count": 1,
+      "expected_page_size": 1
+    },
+    {
+      "id": "tv_p16_n3",
+      "television": true,
+      "preference": 16,
+      "camera_count": 3,
+      "expected_page_size": 3
+    },
+    {
+      "id": "tv_p16_n5",
+      "television": true,
+      "preference": 16,
+      "camera_count": 5,
+      "expected_page_size": 5
+    },
+    {
+      "id": "tv_p16_n12",
+      "television": true,
+      "preference": 16,
+      "camera_count": 12,
+      "expected_page_size": 12
+    },
+    {
+      "id": "tv_p3_n0",
+      "television": true,
+      "preference": 3,
+      "camera_count": 0,
+      "expected_page_size": 1
+    },
+    {
+      "id": "tv_p3_n1",
+      "television": true,
+      "preference": 3,
+      "camera_count": 1,
+      "expected_page_size": 1
+    },
+    {
+      "id": "tv_p3_n3",
+      "television": true,
+      "preference": 3,
+      "camera_count": 3,
+      "expected_page_size": 3
+    },
+    {
+      "id": "tv_p3_n5",
+      "television": true,
+      "preference": 3,
+      "camera_count": 5,
+      "expected_page_size": 4
+    },
+    {
+      "id": "tv_p3_n12",
+      "television": true,
+      "preference": 3,
+      "camera_count": 12,
+      "expected_page_size": 4
+    }
+  ]
+}
