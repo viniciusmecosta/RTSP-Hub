@@ -95,19 +95,19 @@ class NativeVideoController extends PlatformVideoController {
           return;
         }
 
+        if (this.width == null || this.height == null) {
+          await _channel.invokeMethod(
+            'VideoOutputManager.SetSize',
+            {
+              'handle': handle.toString(),
+              'width': width.toString(),
+              'height': height.toString(),
+            },
+          );
+        }
+
         videoParamsWidth = width;
         videoParamsHeight = height;
-
-        if (this.width != null && this.height != null) return;
-
-        await _channel.invokeMethod(
-          'VideoOutputManager.SetSize',
-          {
-            'handle': handle.toString(),
-            'width': width.toString(),
-            'height': height.toString(),
-          },
-        );
       }),
     );
   }
@@ -206,36 +206,37 @@ class NativeVideoController extends PlatformVideoController {
   Future<void> setSize({
     int? width,
     int? height,
-  }) async {
-    final handle = await player.handle;
-    if (this.width == width && this.height == height) {
-      // No need to resize if the requested size is same as the current size.
-      return;
-    }
-    if (width != null && height != null) {
-      this.width = width;
-      this.height = height;
-      await _channel.invokeMethod(
-        'VideoOutputManager.SetSize',
-        {
-          'handle': handle.toString(),
-          'width': width.toString(),
-          'height': height.toString(),
-        },
-      );
-    } else {
-      this.width = null;
-      this.height = null;
-      await _channel.invokeMethod(
-        'VideoOutputManager.SetSize',
-        {
-          'handle': handle.toString(),
-          'width': videoParamsWidth?.toString() ?? 'null',
-          'height': videoParamsHeight?.toString() ?? 'null',
-        },
-      );
-    }
-  }
+  }) =>
+      lock.synchronized(() async {
+        final handle = await player.handle;
+        if (this.width == width && this.height == height) {
+          // No need to resize if the requested size is same as the current size.
+          return;
+        }
+        if (width != null && height != null) {
+          await _channel.invokeMethod(
+            'VideoOutputManager.SetSize',
+            {
+              'handle': handle.toString(),
+              'width': width.toString(),
+              'height': height.toString(),
+            },
+          );
+          this.width = width;
+          this.height = height;
+        } else {
+          await _channel.invokeMethod(
+            'VideoOutputManager.SetSize',
+            {
+              'handle': handle.toString(),
+              'width': videoParamsWidth?.toString() ?? 'null',
+              'height': videoParamsHeight?.toString() ?? 'null',
+            },
+          );
+          this.width = null;
+          this.height = null;
+        }
+      });
 
   /// Disposes the instance. Releases allocated resources back to the system.
   Future<void> _dispose() async {
