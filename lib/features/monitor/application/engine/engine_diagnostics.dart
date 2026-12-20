@@ -143,6 +143,21 @@ abstract final class EngineAdaptiveLabels {
     EngineAdaptiveReason.frameDropsAndRenderQueue =>
       'Perdas de quadros e fila de renderização elevadas',
   };
+
+  static String summary(
+    MonitorEngineDiagnostics diagnostics, {
+    bool configured = true,
+  }) {
+    if (!diagnostics.adaptiveEnabled) {
+      return configured ? 'Desligada pelo operador' : 'Desativada';
+    }
+    return [
+      stepLabel(diagnostics.adaptiveStep),
+      if (diagnostics.adaptiveActive) reasonLabel(diagnostics.adaptiveReason),
+      if (diagnostics.suggestedPageSize case final suggested?)
+        'Sugestão: $suggested câmeras por página',
+    ].join(' · ');
+  }
 }
 
 abstract final class EngineFailureMapper {

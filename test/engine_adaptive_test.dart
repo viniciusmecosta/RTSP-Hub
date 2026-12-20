@@ -21,6 +21,8 @@ import 'package:rtsp_hub/features/monitor/application/engine/monitor_controller.
 import 'package:rtsp_hub/features/monitor/application/engine/playback_adapter.dart';
 import 'package:rtsp_hub/features/monitor/domain/rtsp_render_size.dart';
 import 'package:rtsp_hub/features/monitor/presentation/monitor_page.dart';
+import 'package:rtsp_hub/features/settings/application/engine_diagnostics_source.dart';
+import 'package:rtsp_hub/features/settings/presentation/engine_diagnostics_panel.dart';
 
 import 'engine_parity_support.dart';
 import 'global_connection_backup_test.dart'
@@ -66,6 +68,8 @@ final class _CameraSpec {
   bool failOpen = false;
   int probeMetricsCalls = 0;
   int screenshotCalls = 0;
+  Completer<void>? probeMetricsGate;
+  Completer<bool>? applyBudgetGate;
   final List<({int atMs, String path})> opens = [];
   final List<String> skipFrames = [];
   final List<RtspRenderSize?> textureSizes = [];
@@ -178,6 +182,11 @@ final class _FakePlaybackAdapter implements PlaybackAdapter {
   @override
   Future<bool> applyDecodeBudget(String skipFrame) async {
     spec.skipFrames.add(skipFrame);
+    final gate = spec.applyBudgetGate;
+    if (gate != null) {
+      spec.applyBudgetGate = null;
+      return gate.future;
+    }
     return true;
   }
 
@@ -208,6 +217,11 @@ final class _FakePlaybackAdapter implements PlaybackAdapter {
   @override
   Future<PlaybackMetrics> probeMetrics() async {
     spec.probeMetricsCalls++;
+    final gate = spec.probeMetricsGate;
+    if (gate != null) {
+      spec.probeMetricsGate = null;
+      await gate.future;
+    }
     return (
       decoder: const MetricKnown('vaapi'),
       decodeDrops: MetricKnown(spec.decodeDrops),
@@ -847,6 +861,204 @@ void main() {
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 700));
       expect(shotLog, hasLength(1));
+
+      await tester.pumpWidget(const SizedBox());
+      await tester.pump();
+    },
+  );
+
+  for (final nonkey in [false, true]) {
+    test('skip loss before leaving focus is intentional nonkey=$nonkey', () {
+      fakeAsync((async) {
+        final specs = {'c1': _CameraSpec('c1'), 'c2': _CameraSpec('c2')};
+        final controller = _controller(async, specs);
+        controller.syncLayout(_layoutIntent(specs));
+        async.elapse(const Duration(seconds: 6));
+        if (nonkey) {
+          for (var i = 0; i < 10; i++) {
+            specs['c1']!.decodeDrops += 20;
+            async.elapse(const Duration(seconds: 5));
+          }
+          expect(controller.adaptiveStep, EngineAdaptiveStep.reduceHidden);
+        }
+        final before = controller.adaptiveStep;
+        for (var i = 0; i < (nonkey ? 6 : 4); i++) {
+          controller.updateFocus('c1');
+          async.elapse(const Duration(seconds: 2));
+          expect(specs['c2']!.skipFrames.last, nonkey ? 'nonkey' : 'nonref');
+          specs['c2']!.decodeDrops += 25;
+          async.elapse(const Duration(seconds: 1));
+          controller.updateFocus(null);
+          async.elapse(const Duration(seconds: 2));
+          if (controller.adaptiveStep != before) break;
+        }
+        expect(controller.adaptiveStep, before);
+        controller.dispose();
+        async.flushMicrotasks();
+      });
+    });
+  }
+
+  test('async probe started before budget transition is discarded and foreground sampling resumes after default confirmation', () {
+    fakeAsync((async) {
+      final specs = {'c1': _CameraSpec('c1'), 'c2': _CameraSpec('c2')};
+      final controller = _controller(async, specs);
+      controller.syncLayout(_layoutIntent(specs));
+      async.elapse(const Duration(seconds: 6));
+
+      for (var cycle = 0; cycle < 4; cycle++) {
+        final probeGate = Completer<void>();
+        specs['c2']!.probeMetricsGate = probeGate;
+        specs['c2']!.decodeDrops += 30;
+        async.elapse(const Duration(seconds: 4));
+
+        controller.updateFocus('c1');
+        async.flushMicrotasks();
+        specs['c2']!.decodeDrops += 30;
+
+        final defaultGate = Completer<bool>();
+        specs['c2']!.applyBudgetGate = defaultGate;
+        controller.updateFocus(null);
+        async.flushMicrotasks();
+
+        probeGate.complete();
+        async.flushMicrotasks();
+        defaultGate.complete(true);
+        async.elapse(const Duration(seconds: 1));
+      }
+      expect(controller.adaptiveStep, EngineAdaptiveStep.none);
+
+      for (var i = 0; i < 4; i++) {
+        specs['c2']!.decodeDrops += 20;
+        async.elapse(const Duration(seconds: 5));
+      }
+      expect(controller.adaptiveStep, EngineAdaptiveStep.deferAndSpace);
+      expect(controller.adaptiveReason, EngineAdaptiveReason.frameDrops);
+
+      controller.dispose();
+      async.flushMicrotasks();
+    });
+  });
+
+  testWidgets(
+    'MonitorPage publishes adaptation step, typed reason and page suggestion to U1 diagnostics feed',
+    (tester) async {
+      final cameras = List.generate(
+        4,
+        (index) => CameraDevice(
+          id: 'cam-$index',
+          name: 'Câmera $index',
+          host: '10.0.0.${index + 1}',
+          mainPath: '/cam-$index/main',
+          subPath: '/cam-$index/sub',
+        ),
+      );
+      final repo = MemoryRepository()
+        ..value = AppConfiguration(
+          simpleMode: false,
+          resourceMode: 'quality',
+          defaultStreamMode: 'auto',
+          monitorPageSize: 4,
+          cameras: cameras,
+          layoutId: 'GRID_4',
+          slotCameraIds: cameras.map((c) => c.id).toList(),
+          tutorialCompleted: true,
+        );
+      final snapshots = _MemorySnapshots();
+      final store = AppStore(
+        repository: repo,
+        credentials: MemoryCredentials(),
+        snapshotStore: snapshots,
+      );
+      addTearDown(store.dispose);
+      await store.load();
+
+      late FakeEngineBridge bridge;
+      await tester.pumpWidget(
+        AppScope(
+          store: store,
+          child: MaterialApp(
+            home: MonitorPage(
+              now: tester.binding.clock.now,
+              onExit: () {},
+              onConfigure: () {},
+              engineFlags: const EngineFlags(
+                engine: EngineMode.rust,
+                adaptive: true,
+                deferThumbnails: true,
+              ),
+              fallbackLatch: EngineFallbackLatch(),
+              bridgeFactory: ({required clock, required latch}) =>
+                  bridge = FakeEngineBridge(latch: latch),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      bridge.flush();
+
+      bridge.emit(
+        EngineStepOutput(
+          seq: bridge.nextSeq(),
+          effects: const [
+            PublishStateEffect(
+              pendingOpens: 0,
+              adaptive: EngineAdaptiveState(
+                enabled: true,
+                step: EngineAdaptiveStep.suggestSmallerPage,
+                reason: EngineAdaptiveReason.frameDrops,
+                suggestedPageSize: 2,
+              ),
+              sessions: [],
+            ),
+          ],
+        ),
+      );
+      await tester.pump();
+
+      final sample = (await tester.runAsync(
+        EngineDiagnosticsFeed.instance.read,
+      ))!;
+      expect(sample.$2, isTrue);
+      expect(
+        sample.$1!.engine!.adaptiveStep,
+        EngineAdaptiveStep.suggestSmallerPage,
+      );
+      expect(sample.$1!.adaptation, isA<MetricKnown<String>>());
+      final adaptationText =
+          (sample.$1!.adaptation as MetricKnown<String>).value;
+      expect(adaptationText, contains('Degrau 4'));
+      expect(adaptationText, contains('Perdas de quadros acima de 3%'));
+      expect(adaptationText, contains('Sugestão: 2 câmeras por página'));
+
+      final groups = EngineDiagnosticsRows.from(
+        EngineDiagnosticsSnapshot(
+          requestedMode: EngineMode.rust,
+          effectiveMode: const MetricKnown(EngineMode.rust),
+          fallbackReason: null,
+          flags: const EngineFlags(),
+          live: true,
+          sample: sample.$1!,
+        ),
+        operatingSystem: 'linux',
+      );
+      final adaptationRow = groups
+          .expand((group) => group.rows)
+          .firstWhere((row) => row.label == 'Adaptação');
+      expect(adaptationRow.value, adaptationText);
+
+      await tester.sendKeyEvent(LogicalKeyboardKey.f3);
+      await tester.pump();
+      await tester.tap(find.byKey(const ValueKey('monitor-adaptive-toggle')));
+      await tester.pump();
+
+      final afterDisable = (await tester.runAsync(
+        EngineDiagnosticsFeed.instance.read,
+      ))!;
+      expect(
+        afterDisable.$1!.adaptation,
+        const MetricKnown('Desligada pelo operador'),
+      );
 
       await tester.pumpWidget(const SizedBox());
       await tester.pump();

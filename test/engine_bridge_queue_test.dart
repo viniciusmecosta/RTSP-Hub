@@ -246,4 +246,25 @@ void main() {
     expect(sent.last, isA<ShutdownEvent>());
     expect(bridge.sentBatches.every((b) => b.length <= 64), isTrue);
   });
+
+  test('session metrics cannot evict control', () {
+    final queue = EngineEventQueue(pendingCapacity: 2, controlReserve: 1);
+    MetricsEvent metric(int i) =>
+        MetricsEvent(session: EngineId.of(i), generation: EngineId.of(1));
+    expect(queue.add(metric(1)), EngineAdmission.accepted);
+    expect(queue.add(metric(2)), EngineAdmission.accepted);
+    expect(queue.add(metric(3)), EngineAdmission.dropped);
+    expect(
+      queue.add(const SetAdaptiveEvent(enabled: false)),
+      EngineAdmission.accepted,
+    );
+    expect(queue.add(const ShutdownEvent()), EngineAdmission.accepted);
+    for (var i = 1; i <= 1000; i++) {
+      expect(queue.add(metric(i)), EngineAdmission.dropped);
+    }
+    expect(queue.frozen, isFalse);
+    final events = queue.drain();
+    expect(events.whereType<SetAdaptiveEvent>(), hasLength(1));
+    expect(events.whereType<ShutdownEvent>(), hasLength(1));
+  });
 }

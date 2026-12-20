@@ -178,8 +178,15 @@ class _MonitorPageState extends State<MonitorPage> with WidgetsBindingObserver {
   MonitorMetricsSample _metricsSample() {
     final sessions = _controller.sessions.values.toList();
     final coordinator = _controller.connectionCoordinator;
+    final diagnostics = _controller.diagnostics.value;
+    final adaptation = diagnostics.effectiveMode == EngineMode.rust
+        ? EngineAdaptiveLabels.summary(
+            diagnostics,
+            configured: _adaptiveConfigured,
+          )
+        : null;
     return MonitorMetricsSample.aggregate(
-      engine: _controller.diagnostics.value,
+      engine: diagnostics,
       hardwareDecoders: [for (final item in sessions) item.hardwareDecoder],
       nominalFps: [for (final item in sessions) item.currentFramesPerSecond],
       droppedFrames: [for (final item in sessions) item.droppedFrames],
@@ -194,6 +201,7 @@ class _MonitorPageState extends State<MonitorPage> with WidgetsBindingObserver {
       renderer: !kIsWeb && RtspLiveTuning.softwareVideo(Platform.environment)
           ? 'software'
           : null,
+      adaptation: adaptation,
     );
   }
 
@@ -1006,17 +1014,10 @@ class _MonitorPageState extends State<MonitorPage> with WidgetsBindingObserver {
       ValueListenableBuilder<MonitorEngineDiagnostics>(
         valueListenable: _controller.diagnostics,
         builder: (context, diag, _) {
-          final details = <String>[
-            if (!diag.adaptiveEnabled)
-              'Desligada pelo operador'
-            else ...[
-              EngineAdaptiveLabels.stepLabel(diag.adaptiveStep),
-              if (diag.adaptiveActive)
-                EngineAdaptiveLabels.reasonLabel(diag.adaptiveReason),
-              if (diag.suggestedPageSize case final suggested?)
-                'Sugestão: $suggested câmeras por página',
-            ],
-          ].join(' · ');
+          final details = EngineAdaptiveLabels.summary(
+            diag,
+            configured: _adaptiveConfigured,
+          );
           return Padding(
             padding: const EdgeInsets.only(top: 6),
             child: Row(

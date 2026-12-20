@@ -455,9 +455,9 @@ final class MonitorController {
     _adaptiveEnabled = enabled;
     if (!enabled) {
       _adaptiveState = EngineAdaptiveState.disabled;
-      for (final attempt in _attempts.values) {
-        attempt.resetDropTracking();
-      }
+    }
+    for (final attempt in _attempts.values) {
+      attempt.invalidateDropTracking();
     }
     if (isRustActive && _bridge != null) {
       _submit(SetAdaptiveEvent(enabled: enabled));
@@ -1187,29 +1187,54 @@ final class MonitorController {
     final playback = attempt?.playback;
     if (attempt == null || attempt.closed || playback == null) return;
     final background = effect.skipFrame != EngineSkipFrame.normal;
+    final transitionSeq = attempt.beginBudgetTransition();
     _sourcesById[attempt.source]?.lastBackground = background;
     final engine = _rustEngines[attempt.cameraId];
     if (engine != null && !engine.disposed) {
       engine.setBackgroundFromEngine(background);
     }
     unawaited(
-      playback.applyDecodeBudget(effect.skipFrame.wire).then((applied) {
-        if (_disposed ||
-            _fallenBack ||
-            epoch != _epoch ||
-            attempt.closed ||
-            !identical(_attempts[key], attempt)) {
-          return;
-        }
-        _submit(
-          EffectResultEvent(
-            target,
-            applied
-                ? EngineEffectOutcome.applied
-                : EngineEffectOutcome.rejected,
+      playback
+          .applyDecodeBudget(effect.skipFrame.wire)
+          .then(
+            (applied) {
+              if (_disposed ||
+                  _fallenBack ||
+                  epoch != _epoch ||
+                  attempt.closed ||
+                  !identical(_attempts[key], attempt)) {
+                return;
+              }
+              attempt.completeBudgetTransition(
+                transitionSeq,
+                skipFrame: effect.skipFrame,
+                applied: applied,
+              );
+              _submit(
+                EffectResultEvent(
+                  target,
+                  applied
+                      ? EngineEffectOutcome.applied
+                      : EngineEffectOutcome.rejected,
+                ),
+              );
+            },
+            onError: (Object _, StackTrace _) {
+              if (_disposed ||
+                  _fallenBack ||
+                  epoch != _epoch ||
+                  attempt.closed ||
+                  !identical(_attempts[key], attempt)) {
+                return;
+              }
+              attempt.completeBudgetTransition(
+                transitionSeq,
+                skipFrame: effect.skipFrame,
+                applied: false,
+              );
+              _submit(EffectResultEvent(target, EngineEffectOutcome.rejected));
+            },
           ),
-        );
-      }),
     );
   }
 
@@ -1264,6 +1289,8 @@ final class MonitorController {
         !attempt.closed &&
         identical(_attempts[key], attempt);
 
+    final dropEpoch = attempt.dropBaselineEpoch;
+    final canSampleBefore = attempt.canSampleForegroundDrops;
     final HealthSample health;
     double? buffered;
     try {
@@ -1299,24 +1326,46 @@ final class MonitorController {
         bufferedMs: bufferedMs,
       ),
     );
-    if (_adaptiveEnabled && playback.supportsDiagnostics) {
-      await _collectAdaptiveSessionMetrics(attempt, playback, isCurrent);
+    if (_adaptiveEnabled &&
+        playback.supportsDiagnostics &&
+        canSampleBefore &&
+        attempt.canSampleForegroundDrops &&
+        attempt.dropBaselineEpoch == dropEpoch) {
+      await _collectAdaptiveSessionMetrics(
+        attempt,
+        playback,
+        isCurrent,
+        dropEpoch: dropEpoch,
+      );
     }
   }
 
   Future<void> _collectAdaptiveSessionMetrics(
     _RustAttempt attempt,
     PlaybackAdapter playback,
-    bool Function() isCurrent,
-  ) async {
-    if (!_adaptiveEnabled || !isCurrent()) return;
+    bool Function() isCurrent, {
+    required int dropEpoch,
+  }) async {
+    if (!_adaptiveEnabled ||
+        !isCurrent() ||
+        !attempt.canSampleForegroundDrops ||
+        attempt.dropBaselineEpoch != dropEpoch) {
+      return;
+    }
     final PlaybackMetrics metrics;
     try {
       metrics = await playback.probeMetrics();
     } on Object {
       return;
     }
-    if (!_adaptiveEnabled || !isCurrent()) return;
+    if (!_adaptiveEnabled ||
+        !isCurrent() ||
+        !attempt.canSampleForegroundDrops ||
+        attempt.dropBaselineEpoch != dropEpoch) {
+      return;
+    }
+    final background = _sourcesById[attempt.source]?.lastBackground ?? false;
+    if (background) return;
     final sample = attempt.recordDropMetrics(
       nowMs: _clock(),
       decodeDrops: metrics.decodeDrops,
@@ -1324,7 +1373,6 @@ final class MonitorController {
       nominalFps: playback.currentFramesPerSecond,
     );
     if (sample == null) return;
-    final background = _sourcesById[attempt.source]?.lastBackground ?? false;
     final networkIssue =
         playback.buffering || !playback.playing || playback.completed;
     _submit(
@@ -1333,7 +1381,7 @@ final class MonitorController {
         generation: attempt.openTarget.generation,
         droppedFrames: sample.droppedFrames,
         totalFrames: sample.totalFrames,
-        intentionalDrops: background,
+        intentionalDrops: false,
         networkIssue: networkIssue,
       ),
     );
@@ -2166,11 +2214,45 @@ final class _RustAttempt {
   int? _lastMetricsAtMs;
   int? _lastDecodeDrops;
   int? _lastRenderDrops;
+  int _latestBudgetSeq = 0;
+  int _dropBaselineEpoch = 0;
+  bool _budgetInFlight = false;
+  EngineSkipFrame _confirmedSkipFrame = EngineSkipFrame.normal;
+
+  int get dropBaselineEpoch => _dropBaselineEpoch;
+
+  bool get canSampleForegroundDrops =>
+      !_budgetInFlight && _confirmedSkipFrame == EngineSkipFrame.normal;
 
   void resetDropTracking() {
     _lastMetricsAtMs = null;
     _lastDecodeDrops = null;
     _lastRenderDrops = null;
+  }
+
+  void invalidateDropTracking() {
+    _dropBaselineEpoch++;
+    resetDropTracking();
+  }
+
+  int beginBudgetTransition() {
+    final seq = ++_latestBudgetSeq;
+    _budgetInFlight = true;
+    invalidateDropTracking();
+    return seq;
+  }
+
+  void completeBudgetTransition(
+    int seq, {
+    required EngineSkipFrame skipFrame,
+    required bool applied,
+  }) {
+    invalidateDropTracking();
+    if (seq != _latestBudgetSeq) return;
+    _budgetInFlight = false;
+    if (applied) {
+      _confirmedSkipFrame = skipFrame;
+    }
   }
 
   ({int droppedFrames, int totalFrames})? recordDropMetrics({

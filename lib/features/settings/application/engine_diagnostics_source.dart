@@ -57,6 +57,13 @@ final class MonitorMetricsSample {
       for (final value in droppedFrames)
         if (value != null && value >= 0) value,
     ];
+    final resolvedAdaptation =
+        adaptation ??
+        (engine != null &&
+                engine.effectiveMode == EngineMode.rust &&
+                engine.adaptiveEnabled
+            ? EngineAdaptiveLabels.summary(engine)
+            : null);
     return MonitorMetricsSample(
       engine: engine,
       sessions: MetricKnown(sessions),
@@ -77,9 +84,9 @@ final class MonitorMetricsSample {
       queuedOpens: queuedOpens == null
           ? const MetricUnavailable()
           : MetricKnown(queuedOpens),
-      adaptation: adaptation == null
+      adaptation: resolvedAdaptation == null
           ? const MetricUnavailable()
-          : MetricKnown(adaptation),
+          : MetricKnown(resolvedAdaptation),
     );
   }
 
