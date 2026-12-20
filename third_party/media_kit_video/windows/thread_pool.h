@@ -8,9 +8,13 @@
 #ifndef THREAD_POOL_H_
 #define THREAD_POOL_H_
 
+#include <condition_variable>
 #include <functional>
 #include <future>
+#include <memory>
 #include <queue>
+#include <thread>
+#include <vector>
 
 #ifdef _WIN32
 #include <Windows.h>
@@ -21,6 +25,22 @@ class ThreadPool {
   explicit ThreadPool(size_t);
   template <class F, class... Args>
   decltype(auto) Post(F&& f, Args&&... args);
+  template <class Observer, class F>
+  void PostMeasured(const std::shared_ptr<Observer>& observer, F task) {
+    {
+      std::unique_lock<std::mutex> lock(queue_mutex_);
+      if (stop_) {
+        throw std::runtime_error("ThreadPool::PostMeasured");
+      }
+      tasks_.emplace([observer, task = std::move(task),
+                      start = Observer::Clock::now()]() {
+        observer->Started(start);
+        task();
+      });
+      observer->Enqueued(tasks_.size());
+    }
+    condition_.notify_one();
+  }
   ~ThreadPool();
 
  private:

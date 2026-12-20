@@ -67,7 +67,8 @@ class VideoOutput {
   VideoOutput(int64_t handle,
               VideoOutputConfiguration configuration,
               flutter::PluginRegistrarWindows* registrar,
-              ThreadPool* thread_pool_ref);
+              ThreadPool* thread_pool_ref,
+              std::shared_ptr<VideoOutputDiagnostics> diagnostics);
 
   ~VideoOutput();
 
@@ -77,9 +78,19 @@ class VideoOutput {
   void SetSize(std::optional<int64_t> width, std::optional<int64_t> height);
 
  private:
-  void NotifyRender();
+  struct CallbackState {
+    CallbackState(VideoOutput* output,
+                  std::shared_ptr<VideoOutputDiagnostics> metrics)
+        : owner(output), diagnostics(std::move(metrics)) {}
 
-  void Render();
+    void NotifyRender();
+
+    std::atomic<VideoOutput*> owner;
+    std::shared_ptr<VideoOutputDiagnostics> diagnostics;
+    std::mutex textures_mutex;
+  };
+
+  void Render(VideoOutputDiagnostics* diagnostics);
 
   void CheckAndResize();
 
@@ -101,9 +112,7 @@ class VideoOutput {
   // For preventing any asynchronous operations (primarily texture objects
   // deletion after unregister in |Resize|) access this object after
   // destruction.
-  bool destroyed_ = false;
-
-  std::mutex textures_mutex_ = std::mutex();
+  std::shared_ptr<CallbackState> callbacks_;
 
   std::unordered_map<int64_t, std::unique_ptr<flutter::TextureVariant>>
       texture_variants_ = {};

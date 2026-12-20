@@ -43,9 +43,20 @@ class VideoOutputManager {
   // Destroys the |VideoOutput| with given handle.
   void Dispose(int64_t handle);
 
+  void SetDiagnostics(bool enabled);
+
+  flutter::EncodableList ReadDiagnostics();
+
   ~VideoOutputManager();
 
  private:
+  std::shared_ptr<VideoOutputDiagnostics> RegisterDiagnostics();
+
+  const std::shared_ptr<std::atomic<bool>> diagnostics_enabled_ =
+      std::make_shared<std::atomic<bool>>(false);
+  int64_t next_output_id_ = 0;
+  std::mutex diagnostics_mutex_;
+  std::vector<std::shared_ptr<VideoOutputDiagnostics>> diagnostics_;
   std::mutex mutex_ = std::mutex();
   // All the operations involving ANGLE or EGL or libmpv must be performed on
   // same single thread to prevent any race conditions or invalid ANGLE usage.

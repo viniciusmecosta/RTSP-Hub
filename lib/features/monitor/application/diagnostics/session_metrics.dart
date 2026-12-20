@@ -4,6 +4,7 @@ import 'dart:io' show ProcessInfo;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/scheduler.dart';
+import 'package:flutter/services.dart';
 
 abstract final class SessionDiagnosticsFlag {
   static const enabled = bool.fromEnvironment('RTSP_DIAGNOSTICS');
@@ -158,6 +159,12 @@ class SessionMetrics {
        _residentBytes = residentBytes ?? _currentRss {
     if (!enabled) return;
     (addTimings ?? SchedulerBinding.instance.addTimingsCallback)(_onTimings);
+    if (SessionDiagnosticsFlag.enabled &&
+        !kIsWeb &&
+        defaultTargetPlatform == TargetPlatform.windows) {
+      _video = _WindowsVideoMetrics();
+      unawaited(_video!.setEnabled(true));
+    }
   }
 
   factory SessionMetrics.fromEnvironment() => SessionMetrics(
@@ -178,6 +185,7 @@ class SessionMetrics {
   final int? Function() _residentBytes;
   final _tracks = <_ActiveTrack>[];
   final _frames = FrameTimingWindow();
+  _WindowsVideoMetrics? _video;
   Timer? _ticker;
   int _nextSessionId = 0;
   int? _lastProcessAt;
@@ -205,6 +213,8 @@ class SessionMetrics {
     _ticker?.cancel();
     _ticker = null;
     _tracks.clear();
+    final video = _video;
+    if (video != null) unawaited(video.setEnabled(false));
     if (!enabled) return;
     (_removeTimings ?? SchedulerBinding.instance.removeTimingsCallback)(
       _onTimings,
@@ -263,6 +273,24 @@ class SessionMetrics {
 
   void _tick() {
     _sampleProcess(scheduled: true);
+    final video = _video;
+    if (video != null) {
+      final ticker = _ticker;
+      final now = _clock();
+      unawaited(
+        video.poll((output) {
+          if (ticker != _ticker) return;
+          _emit({
+            'kind': 'video_output',
+            't_ms': now,
+            'epoch': epoch,
+            'variant': variant,
+            'scenario': scenario,
+            ...output,
+          });
+        }),
+      );
+    }
     for (final track in _tracks.toList()) {
       track._runSampler();
     }
@@ -564,4 +592,99 @@ class _ActiveTrack extends SessionMetricsTrack {
     ),
     _ => (value: counter, base: null),
   };
+}
+
+class _WindowsVideoMetrics {
+  static const _channel = MethodChannel('com.alexmercerind/media_kit_video');
+  bool _ready = false;
+  bool _polling = false;
+
+  Future<void> setEnabled(bool enabled) async {
+    try {
+      await _channel.invokeMethod<void>(
+        'VideoOutputManager.SetDiagnostics',
+        enabled,
+      );
+      _ready = enabled;
+    } on MissingPluginException {
+      _ready = false;
+    } on PlatformException {
+      _ready = false;
+    }
+  }
+
+  Future<void> poll(MetricsSink emit) async {
+    if (!_ready || _polling) return;
+    _polling = true;
+    try {
+      final data = await _channel.invokeMethod<Object?>(
+        'VideoOutputManager.ReadDiagnostics',
+      );
+      if (data is! List) return;
+      for (final row in data) {
+        if (row is! Map || row['output_id'] is! int) continue;
+        emit({
+          'output_id': row['output_id'] as int,
+          'renderer': switch (row['renderer']) {
+            'hardware' => 'hardware',
+            'software' => 'software',
+            _ => 'unknown',
+          },
+          for (final key in const [
+            'angle_fallback',
+            'angle_partial',
+            'destroying',
+            'destroy_without_texture',
+            'closed',
+          ])
+            if (row[key] case final bool value) key: value,
+          for (final key in const [
+            'skipped_render',
+            'skipped_release',
+            'enqueued',
+            'queue_depth_max',
+          ])
+            if (row[key] case final int value) key: value,
+          for (final stage in const [
+            'queue',
+            'resize',
+            'render',
+            'gl_finish',
+            'draw_wait',
+            'read_wait',
+            'copy',
+            'flush',
+          ])
+            ..._timing(stage, row[stage]),
+        });
+      }
+    } on MissingPluginException {
+      _ready = false;
+    } on PlatformException {
+      return;
+    } finally {
+      _polling = false;
+    }
+  }
+
+  static Map<String, Object> _timing(String stage, Object? timing) {
+    if (timing case {
+      'count': final int count,
+      'sum_us': final int sum,
+      'max_us': final int maximum,
+      'p95_us': final int p95,
+    }) {
+      return {
+        '${stage}_count': count,
+        '${stage}_sum_us': sum,
+        if (count > 0) ...{
+          '${stage}_max_us': maximum,
+          '${stage}_p95_us': p95,
+          '${stage}_ms': sum / count / 1000,
+        } else
+          '${stage}_ms': const MetricUnknown<double>().encoded,
+      };
+    }
+    return const {};
+  }
 }

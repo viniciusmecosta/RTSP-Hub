@@ -20,13 +20,15 @@
 VideoOutput::VideoOutput(int64_t handle,
                          VideoOutputConfiguration configuration,
                          flutter::PluginRegistrarWindows* registrar,
-                         ThreadPool* thread_pool_ref)
+                         ThreadPool* thread_pool_ref,
+                         std::shared_ptr<VideoOutputDiagnostics> diagnostics)
     : handle_(reinterpret_cast<mpv_handle*>(handle)),
       width_(configuration.width),
       height_(configuration.height),
       configuration_(configuration),
       registrar_(registrar),
-      thread_pool_ref_(thread_pool_ref) {
+      thread_pool_ref_(thread_pool_ref),
+      callbacks_(std::make_shared<CallbackState>(this, std::move(diagnostics))) {
   // The constructor must be invoked through the thread pool, because
   // |ANGLESurfaceManager| & libmpv render context creation can conflict with
   // the existing |Render| or |Resize| calls from another |VideoOutput|
@@ -65,12 +67,14 @@ VideoOutput::VideoOutput(int64_t handle,
                 // Notify Flutter that a new frame is available. The actual
                 // rendering will take place in the |Render| method, which will
                 // be called by Flutter on the render thread.
-                auto that = reinterpret_cast<VideoOutput*>(context);
+                auto that = static_cast<CallbackState*>(context);
                 that->NotifyRender();
               },
-              reinterpret_cast<void*>(this));
+              callbacks_.get());
           // Set flag to true, indicating that H/W rendering is supported.
           is_hardware_acceleration_enabled = true;
+          callbacks_->diagnostics->Update(
+              [](auto& stats) { stats.renderer = "hardware"; });
           std::cout << "media_kit: VideoOutput: Using H/W rendering."
                     << std::endl;
         }
@@ -81,6 +85,10 @@ VideoOutput::VideoOutput(int64_t handle,
       }
     }
     if (!is_hardware_acceleration_enabled) {
+      callbacks_->diagnostics->Update([&](auto& stats) {
+        stats.angle_fallback = configuration.enable_hardware_acceleration;
+        stats.angle_partial = surface_manager_ != nullptr;
+      });
       std::cout << "media_kit: VideoOutput: Using S/W rendering." << std::endl;
       // Allocate a "large enough" buffer ahead of time.
       pixel_buffer_ =
@@ -91,16 +99,18 @@ VideoOutput::VideoOutput(int64_t handle,
           {MPV_RENDER_PARAM_INVALID, nullptr},
       };
       if (mpv_render_context_create(&render_context_, handle_, params) == 0) {
+        callbacks_->diagnostics->Update(
+            [](auto& stats) { stats.renderer = "software"; });
         mpv_render_context_set_update_callback(
             render_context_,
             [](void* context) {
               // Notify Flutter that a new frame is available. The actual
               // rendering will take place in the |Render| method, which will be
               // called by Flutter on the render thread.
-              auto that = reinterpret_cast<VideoOutput*>(context);
+              auto that = static_cast<CallbackState*>(context);
               that->NotifyRender();
             },
-            reinterpret_cast<void*>(this));
+            callbacks_.get());
       }
     }
   });
@@ -108,7 +118,8 @@ VideoOutput::VideoOutput(int64_t handle,
 }
 
 VideoOutput::~VideoOutput() {
-  destroyed_ = true;
+  callbacks_->owner = nullptr;
+  callbacks_->diagnostics->Update([](auto& stats) { stats.destroying = true; });
   auto promise = std::promise<void>();
   if (texture_id_) {
     registrar_->texture_registrar()->UnregisterTexture(
@@ -123,7 +134,7 @@ VideoOutput::~VideoOutput() {
                       << std::endl;
             std::cout << "VideoOutput::~VideoOutput: "
                       << reinterpret_cast<int64_t>(handle_) << std::endl;
-            std::lock_guard<std::mutex> lock(textures_mutex_);
+            std::lock_guard<std::mutex> lock(callbacks_->textures_mutex);
             texture_variants_.clear();
             // H/W
             textures_.clear();
@@ -137,29 +148,46 @@ VideoOutput::~VideoOutput() {
             promise.set_value();
           });
         });
+  } else {
+    callbacks_->diagnostics->Update(
+        [](auto& stats) { stats.destroy_without_texture = true; });
   }
 
   promise.get_future().wait();
   texture_id_ = 0;
 
-  thread_pool_ref_->Post([render_context = render_context_]() {
+  thread_pool_ref_->Post([render_context = render_context_,
+                          callbacks = callbacks_]() {
     mpv_render_context_free(render_context);
+    callbacks->diagnostics->Update([](auto& stats) { stats.closed = true; });
   });
 }
 
-void VideoOutput::NotifyRender() {
-  if (destroyed_) {
+void VideoOutput::CallbackState::NotifyRender() {
+  auto* output = owner.load();
+  if (!output) {
+    if (diagnostics->Enabled()) {
+      diagnostics->Update([](auto& stats) { ++stats.skipped_render; });
+    }
     return;
   }
-  thread_pool_ref_->Post(std::bind(&VideoOutput::CheckAndResize, this));
-  thread_pool_ref_->Post(std::bind(&VideoOutput::Render, this));
+  auto* pool = output->thread_pool_ref_;
+  if (diagnostics->Enabled()) {
+    pool->PostMeasured(diagnostics, [output] { output->CheckAndResize(); });
+    pool->PostMeasured(diagnostics, [output, metrics = diagnostics.get()] {
+      output->Render(metrics);
+    });
+    return;
+  }
+  pool->Post(std::bind(&VideoOutput::CheckAndResize, output));
+  pool->Post([output] { output->Render(nullptr); });
 }
 
-void VideoOutput::Render() {
+void VideoOutput::Render(VideoOutputDiagnostics* diagnostics) {
   if (texture_id_) {
     // H/W
     if (surface_manager_ != nullptr) {
-      surface_manager_->Draw([&]() {
+      surface_manager_->Draw(diagnostics, [&]() {
         mpv_opengl_fbo fbo{
             0,
             surface_manager_->width(),
@@ -170,6 +198,8 @@ void VideoOutput::Render() {
             {MPV_RENDER_PARAM_OPENGL_FBO, &fbo},
             {MPV_RENDER_PARAM_INVALID, nullptr},
         };
+        VideoOutputDiagnostics::Timer render(diagnostics,
+                                             &VideoOutputStats::render);
         mpv_render_context_render(render_context_, params);
       });
     }
@@ -187,6 +217,7 @@ void VideoOutput::Render() {
           {MPV_RENDER_PARAM_SW_POINTER, pixel_buffer_.get()},
           {MPV_RENDER_PARAM_INVALID, nullptr},
       };
+      VideoOutputDiagnostics::Timer render(diagnostics, &VideoOutputStats::render);
       mpv_render_context_render(render_context_, params);
     }
     try {
@@ -266,16 +297,23 @@ void VideoOutput::CheckAndResize() {
 }
 
 void VideoOutput::Resize(int64_t required_width, int64_t required_height) {
+  auto* diagnostics = callbacks_->diagnostics.get();
+  VideoOutputDiagnostics::Timer resize(
+      diagnostics->Enabled() ? diagnostics : nullptr, &VideoOutputStats::resize);
   std::cout << required_width << " " << required_height << std::endl;
   // Unregister previously registered texture & delete underlying objects.
   if (texture_id_) {
     registrar_->texture_registrar()->UnregisterTexture(
-        texture_id_, [&, id = texture_id_]() {
+        texture_id_, [&, id = texture_id_, callbacks = callbacks_]() {
           if (id) {
             std::cout << "media_kit: VideoOutput: Free Texture: " << id
                       << std::endl;
-            std::lock_guard<std::mutex> lock(textures_mutex_);
-            if (destroyed_) {
+            std::lock_guard<std::mutex> lock(callbacks->textures_mutex);
+            if (!callbacks->owner.load()) {
+              if (callbacks->diagnostics->Enabled()) {
+                callbacks->diagnostics->Update(
+                    [](auto& stats) { ++stats.skipped_release; });
+              }
               return;
             }
             if (texture_variants_.find(id) != texture_variants_.end()) {
@@ -311,9 +349,10 @@ void VideoOutput::Resize(int64_t required_width, int64_t required_height) {
     auto texture_variant =
         std::make_unique<flutter::TextureVariant>(flutter::GpuSurfaceTexture(
             kFlutterDesktopGpuSurfaceTypeDxgiSharedHandle, [&](auto, auto) {
-              std::lock_guard<std::mutex> lock(textures_mutex_);
+              std::lock_guard<std::mutex> lock(callbacks_->textures_mutex);
               if (texture_id_) {
-                surface_manager_->Read();
+                auto* metrics = callbacks_->diagnostics.get();
+                surface_manager_->Read(metrics->Enabled() ? metrics : nullptr);
                 return textures_.at(texture_id_).get();
               } else {
                 return (FlutterDesktopGpuSurfaceDescriptor*)nullptr;
@@ -324,7 +363,7 @@ void VideoOutput::Resize(int64_t required_width, int64_t required_height) {
         registrar_->texture_registrar()->RegisterTexture(texture_variant.get());
     std::cout << "media_kit: VideoOutput: Create Texture: " << texture_id_
               << std::endl;
-    std::lock_guard<std::mutex> lock(textures_mutex_);
+    std::lock_guard<std::mutex> lock(callbacks_->textures_mutex);
     textures_.emplace(std::make_pair(texture_id_, std::move(texture)));
     texture_variants_.emplace(
         std::make_pair(texture_id_, std::move(texture_variant)));
@@ -341,7 +380,7 @@ void VideoOutput::Resize(int64_t required_width, int64_t required_height) {
     pixel_buffer_texture->release_callback = [](void*) {};
     auto texture_variant = std::make_unique<flutter::TextureVariant>(
         flutter::PixelBufferTexture([&](auto, auto) {
-          std::lock_guard<std::mutex> lock(textures_mutex_);
+          std::lock_guard<std::mutex> lock(callbacks_->textures_mutex);
           if (texture_id_) {
             return pixel_buffer_textures_.at(texture_id_).get();
           } else {
@@ -353,7 +392,7 @@ void VideoOutput::Resize(int64_t required_width, int64_t required_height) {
         registrar_->texture_registrar()->RegisterTexture(texture_variant.get());
     std::cout << "media_kit: VideoOutput: Create Texture: " << texture_id_
               << std::endl;
-    std::lock_guard<std::mutex> lock(textures_mutex_);
+    std::lock_guard<std::mutex> lock(callbacks_->textures_mutex);
     pixel_buffer_textures_.emplace(
         std::make_pair(texture_id_, std::move(pixel_buffer_texture)));
     texture_variants_.emplace(

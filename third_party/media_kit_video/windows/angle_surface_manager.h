@@ -22,6 +22,7 @@
 #include <wrl.h>
 
 #include "utils.h"
+#include "video_output.diagnostics.h"
 
 #include <cstdint>
 #include <functional>
@@ -47,9 +48,9 @@ class ANGLESurfaceManager {
 
   void SetSize(int32_t width, int32_t height);
 
-  void Draw(std::function<void()> callback);
+  void Draw(VideoOutputDiagnostics* diagnostics, std::function<void()> callback);
 
-  void Read();
+  void Read(VideoOutputDiagnostics* diagnostics);
 
   void MakeCurrent(bool value);
 

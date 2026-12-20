@@ -47,20 +47,35 @@ void ANGLESurfaceManager::SetSize(int32_t width, int32_t height) {
   Create();
 }
 
-void ANGLESurfaceManager::Draw(std::function<void()> callback) {
-  ::WaitForSingleObject(mutex_, INFINITE);
+void ANGLESurfaceManager::Draw(VideoOutputDiagnostics* diagnostics,
+                               std::function<void()> callback) {
+  {
+    VideoOutputDiagnostics::Timer wait(diagnostics, &VideoOutputStats::draw_wait);
+    ::WaitForSingleObject(mutex_, INFINITE);
+  }
   MakeCurrent(true);
   callback();
-  SwapBuffers();
+  {
+    VideoOutputDiagnostics::Timer finish(diagnostics,
+                                         &VideoOutputStats::gl_finish);
+    SwapBuffers();
+  }
   MakeCurrent(false);
   ::ReleaseMutex(mutex_);
 }
 
-void ANGLESurfaceManager::Read() {
-  ::WaitForSingleObject(mutex_, INFINITE);
+void ANGLESurfaceManager::Read(VideoOutputDiagnostics* diagnostics) {
+  {
+    VideoOutputDiagnostics::Timer wait(diagnostics, &VideoOutputStats::read_wait);
+    ::WaitForSingleObject(mutex_, INFINITE);
+  }
   if (d3d_11_device_context_ != nullptr) {
-    d3d_11_device_context_->CopyResource(d3d_11_texture_2D_.Get(),
-                                         internal_d3d_11_texture_2D_.Get());
+    {
+      VideoOutputDiagnostics::Timer copy(diagnostics, &VideoOutputStats::copy);
+      d3d_11_device_context_->CopyResource(d3d_11_texture_2D_.Get(),
+                                           internal_d3d_11_texture_2D_.Get());
+    }
+    VideoOutputDiagnostics::Timer flush(diagnostics, &VideoOutputStats::flush);
     d3d_11_device_context_->Flush();
   }
   ::ReleaseMutex(mutex_);
