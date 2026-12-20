@@ -9,9 +9,12 @@ import 'package:rtsp_hub/features/monitor/application/rtsp_decode_budget.dart';
 import 'package:rtsp_hub/features/monitor/domain/monitor_paging_policy.dart';
 import 'package:rtsp_hub/features/monitor/domain/reconnect_policy.dart';
 import 'package:rtsp_hub/features/monitor/domain/rtsp_buffer_policy.dart';
+import 'package:rtsp_hub/features/monitor/domain/rtsp_failure_message.dart';
 import 'package:rtsp_hub/features/monitor/domain/rtsp_latency_guard.dart';
 import 'package:rtsp_hub/features/monitor/domain/rtsp_live_tuning.dart';
+import 'package:rtsp_hub/features/monitor/domain/rtsp_playback_health.dart';
 import 'package:rtsp_hub/features/monitor/domain/rtsp_render_size.dart';
+import 'package:rtsp_hub/features/monitor/domain/stream_selection_policy.dart';
 
 List<Map<String, Object?>> casesOf(String policy) {
   final doc = jsonDecode(
@@ -223,6 +226,97 @@ void main() {
             }, step['expected']);
           }
         });
+      });
+    }
+  });
+
+  group('stream_selection_policy', () {
+    for (final c in casesOf('stream_selection_policy')) {
+      test(c['id'] as String, () {
+        switch (c['op']) {
+          case 'use_main_stream':
+            expect(
+              StreamSelectionPolicy.useMainStream(
+                resourceMode: c['resource_mode'] as String,
+                defaultStreamMode: c['default_stream_mode'] as String,
+                manualChoice: c['manual_choice'] as bool?,
+                focused: c['focused'] as bool,
+                hasSubStream: c['has_sub_stream'] as bool,
+                upgradeFocusedStream: c['upgrade_focused_stream'] as bool,
+              ),
+              c['expected_main_stream'],
+            );
+          case 'upgrades_focused_stream':
+            expect(
+              StreamSelectionPolicy.upgradesFocusedStream(
+                resourceMode: c['resource_mode'] as String,
+                desktop: c['desktop'] as bool,
+              ),
+              c['expected_upgrade'],
+            );
+        }
+      });
+    }
+  });
+
+  group('rtsp_playback_health', () {
+    for (final c in casesOf('rtsp_playback_health')) {
+      test(c['id'] as String, () {
+        final timeoutMs = c['stall_timeout_ms'] as int?;
+        final health = RtspPlaybackHealth(
+          stallTimeout: timeoutMs == null
+              ? const Duration(seconds: 20)
+              : Duration(milliseconds: timeoutMs),
+        );
+        for (final step in (c['steps'] as List).cast<Map<String, Object?>>()) {
+          final now = Duration(milliseconds: step['now_ms'] as int);
+          switch (step['op']) {
+            case 'begin':
+              health.begin(now);
+            case 'position':
+              health.positionChanged(
+                Duration(milliseconds: step['position_ms'] as int),
+                now,
+              );
+            case 'probe':
+              expect(health.needsProbe(now), step['expected']);
+            case 'stalled':
+              expect(
+                health.isStalled(
+                  now,
+                  playing: step['playing'] as bool,
+                  buffering: step['buffering'] as bool,
+                  videoPts: (step['video_pts'] as num?)?.toDouble(),
+                  inputBytesPerSecond: (step['input_bytes_per_second'] as num?)
+                      ?.toDouble(),
+                  endOfStream: step['end_of_stream'] as bool,
+                ),
+                step['expected'],
+              );
+          }
+        }
+      });
+    }
+  });
+
+  group('rtsp_failure_message', () {
+    for (final c in casesOf('rtsp_failure_message')) {
+      test(c['id'] as String, () {
+        final message = c['message'] as String;
+        final failure = switch (c['failure_kind']) {
+          'format' => FormatException(message),
+          'timeout' => TimeoutException(message),
+          _ => Exception(message),
+        };
+        expect(
+          RtspFailureMessage.canRetry(failure),
+          c['expected_retry_eligible'],
+        );
+        expect(
+          RtspFailureMessage.isAuthenticationFailure(failure),
+          c['expected_authentication'],
+        );
+        expect(RtspFailureMessage.isDecodeError(failure), c['expected_decode']);
       });
     }
   });

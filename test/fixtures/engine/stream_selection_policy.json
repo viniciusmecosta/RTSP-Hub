@@ -1,0 +1,228 @@
+{
+  "version": 1,
+  "policy": "stream_selection_policy",
+  "cases": [
+    {
+      "id": "sem_subfluxo_forca_principal",
+      "op": "use_main_stream",
+      "resource_mode": "light",
+      "default_stream_mode": "sub",
+      "manual_choice": false,
+      "focused": false,
+      "has_sub_stream": false,
+      "upgrade_focused_stream": true,
+      "expected_main_stream": true
+    },
+    {
+      "id": "escolha_manual_principal_vence_padrao_sub",
+      "op": "use_main_stream",
+      "resource_mode": "light",
+      "default_stream_mode": "sub",
+      "manual_choice": true,
+      "focused": false,
+      "has_sub_stream": true,
+      "upgrade_focused_stream": true,
+      "expected_main_stream": true
+    },
+    {
+      "id": "escolha_manual_sub_vence_foco",
+      "op": "use_main_stream",
+      "resource_mode": "quality",
+      "default_stream_mode": "main",
+      "manual_choice": false,
+      "focused": true,
+      "has_sub_stream": true,
+      "upgrade_focused_stream": true,
+      "expected_main_stream": false
+    },
+    {
+      "id": "escolha_manual_sub_vence_padrao_principal",
+      "op": "use_main_stream",
+      "resource_mode": "quality",
+      "default_stream_mode": "main",
+      "manual_choice": false,
+      "focused": false,
+      "has_sub_stream": true,
+      "upgrade_focused_stream": true,
+      "expected_main_stream": false
+    },
+    {
+      "id": "foco_com_upgrade_principal",
+      "op": "use_main_stream",
+      "resource_mode": "light",
+      "default_stream_mode": "sub",
+      "manual_choice": null,
+      "focused": true,
+      "has_sub_stream": true,
+      "upgrade_focused_stream": true,
+      "expected_main_stream": true
+    },
+    {
+      "id": "foco_sem_upgrade_usa_padrao_sub",
+      "op": "use_main_stream",
+      "resource_mode": "light",
+      "default_stream_mode": "sub",
+      "manual_choice": null,
+      "focused": true,
+      "has_sub_stream": true,
+      "upgrade_focused_stream": false,
+      "expected_main_stream": false
+    },
+    {
+      "id": "foco_sem_upgrade_usa_padrao_principal",
+      "op": "use_main_stream",
+      "resource_mode": "light",
+      "default_stream_mode": "main",
+      "manual_choice": null,
+      "focused": true,
+      "has_sub_stream": true,
+      "upgrade_focused_stream": false,
+      "expected_main_stream": true
+    },
+    {
+      "id": "padrao_principal",
+      "op": "use_main_stream",
+      "resource_mode": "light",
+      "default_stream_mode": "main",
+      "manual_choice": null,
+      "focused": false,
+      "has_sub_stream": true,
+      "upgrade_focused_stream": true,
+      "expected_main_stream": true
+    },
+    {
+      "id": "padrao_sub_com_qualidade",
+      "op": "use_main_stream",
+      "resource_mode": "quality",
+      "default_stream_mode": "sub",
+      "manual_choice": null,
+      "focused": false,
+      "has_sub_stream": true,
+      "upgrade_focused_stream": true,
+      "expected_main_stream": false
+    },
+    {
+      "id": "automatico_qualidade",
+      "op": "use_main_stream",
+      "resource_mode": "quality",
+      "default_stream_mode": "auto",
+      "manual_choice": null,
+      "focused": false,
+      "has_sub_stream": true,
+      "upgrade_focused_stream": true,
+      "expected_main_stream": true
+    },
+    {
+      "id": "automatico_leve",
+      "op": "use_main_stream",
+      "resource_mode": "light",
+      "default_stream_mode": "auto",
+      "manual_choice": null,
+      "focused": false,
+      "has_sub_stream": true,
+      "upgrade_focused_stream": true,
+      "expected_main_stream": false
+    },
+    {
+      "id": "automatico_modo_simples_nao_e_qualidade",
+      "op": "use_main_stream",
+      "resource_mode": "simple",
+      "default_stream_mode": "auto",
+      "manual_choice": null,
+      "focused": false,
+      "has_sub_stream": true,
+      "upgrade_focused_stream": true,
+      "expected_main_stream": false
+    },
+    {
+      "id": "modo_simples_com_foco_principal",
+      "op": "use_main_stream",
+      "resource_mode": "light",
+      "default_stream_mode": "sub",
+      "manual_choice": null,
+      "focused": true,
+      "has_sub_stream": true,
+      "upgrade_focused_stream": true,
+      "expected_main_stream": true
+    },
+    {
+      "id": "modo_simples_sem_foco_sub",
+      "op": "use_main_stream",
+      "resource_mode": "light",
+      "default_stream_mode": "sub",
+      "manual_choice": null,
+      "focused": false,
+      "has_sub_stream": true,
+      "upgrade_focused_stream": true,
+      "expected_main_stream": false
+    },
+    {
+      "id": "restauracao_padrao_apos_manual_nulo_principal",
+      "op": "use_main_stream",
+      "resource_mode": "light",
+      "default_stream_mode": "main",
+      "manual_choice": null,
+      "focused": false,
+      "has_sub_stream": true,
+      "upgrade_focused_stream": true,
+      "expected_main_stream": true
+    },
+    {
+      "id": "restauracao_padrao_apos_manual_nulo_leve",
+      "op": "use_main_stream",
+      "resource_mode": "light",
+      "default_stream_mode": "auto",
+      "manual_choice": null,
+      "focused": false,
+      "has_sub_stream": true,
+      "upgrade_focused_stream": true,
+      "expected_main_stream": false
+    },
+    {
+      "id": "modo_desconhecido_segue_qualidade",
+      "op": "use_main_stream",
+      "resource_mode": "quality",
+      "default_stream_mode": "grid",
+      "manual_choice": null,
+      "focused": false,
+      "has_sub_stream": true,
+      "upgrade_focused_stream": true,
+      "expected_main_stream": true
+    },
+    {
+      "id": "desktop_leve_nao_promove_foco",
+      "op": "upgrades_focused_stream",
+      "resource_mode": "light",
+      "desktop": true,
+      "expected_upgrade": false
+    },
+    {
+      "id": "desktop_qualidade_promove_foco",
+      "op": "upgrades_focused_stream",
+      "resource_mode": "quality",
+      "desktop": true,
+      "expected_upgrade": true
+    },
+    {
+      "id": "movel_leve_promove_foco",
+      "op": "upgrades_focused_stream",
+      "resource_mode": "light",
+      "desktop": false,
+      "expected_upgrade": true
+    },
+    {
+      "id": "movel_qualidade_promove_foco",
+      "op": "upgrades_focused_stream",
+      "resource_mode": "quality",
+      "desktop": false,
+      "expected_upgrade": true
+    },
+    {
+      "id": "desktop_recurso_desconhecido_promove",
+      "op": "upgrades_focused_stream",
+      "resource_mode": "balanced",
+      "desktop": true,
+      "expected_upgrade": true
+    }
+  ]
+}
