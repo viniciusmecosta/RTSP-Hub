@@ -186,7 +186,6 @@ pub struct EngineStats {
     pub sessions: usize,
     pub indexed_sources: usize,
     pub queued: usize,
-    pub pending_tickets: usize,
     pub coordinator_queued: usize,
     pub coordinator_active: usize,
     pub pending_opens: u32,

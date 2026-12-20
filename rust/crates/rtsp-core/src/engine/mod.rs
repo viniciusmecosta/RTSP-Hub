@@ -1,7 +1,7 @@
 mod error;
 mod types;
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::BTreeMap;
 
 pub use error::EngineError;
 pub use types::{
@@ -14,9 +14,8 @@ pub use types::{
 use crate::clock::Millis;
 use crate::ids::SessionId;
 use crate::policy::{
-    AdmissionProfile, ApplyOutcome, CoordinatorEvent, DecodeBudget, DefaultStreamMode, Jitter,
-    LatencyGuard, PlaybackHealth, RenderSize, bytes_for, delay_for, upgrades_focused_stream,
-    use_main_stream,
+    AdmissionProfile, ApplyOutcome, DecodeBudget, DefaultStreamMode, LatencyGuard, PlaybackHealth,
+    RenderSize, bytes_for, delay_for, upgrades_focused_stream, use_main_stream,
 };
 use crate::scheduler::{Admissions, HEALTH_INTERVAL, JitterSource, PriorityKey, earliest};
 use crate::session::{
@@ -57,7 +56,6 @@ pub struct Engine {
     next_session: u64,
     next_op: u64,
     admissions: Admissions,
-    unrequested: usize,
     jitter: JitterSource,
     published: EngineState,
     opens: u64,
@@ -83,7 +81,6 @@ impl Engine {
             next_session: 1,
             next_op: 1,
             admissions: Admissions::new(AdmissionProfile::Standard),
-            unrequested: 0,
             jitter: JitterSource::new(config.jitter_seed),
             published: EngineState::default(),
             opens: 0,
@@ -99,10 +96,9 @@ impl Engine {
         let mut effects = Vec::new();
         for event in batch.events {
             self.apply(event, &mut effects);
-            self.flush_requests(&mut effects);
         }
         self.run_due(&mut effects);
-        self.flush_requests(&mut effects);
+        self.admit(&mut effects);
         let state = self.publish();
         Ok(StepOutput {
             effects,
@@ -115,7 +111,7 @@ impl Engine {
         self.sessions
             .values()
             .map(Session::deadline)
-            .fold(self.admissions.next_wakeup(), earliest)
+            .fold(self.admissions.next_wakeup(self.has_queued()), earliest)
     }
 
     pub fn state(&self) -> EngineState {
@@ -139,7 +135,6 @@ impl Engine {
                 .values()
                 .filter(|session| matches!(session.phase, Phase::Queued { .. }))
                 .count(),
-            pending_tickets: self.admissions.pending() + self.unrequested,
             coordinator_queued: self.admissions.queued(),
             coordinator_active: self.admissions.active(),
             pending_opens: self.pending_opens(),
@@ -267,9 +262,7 @@ impl Engine {
         self.layout = Some(layout);
         self.refresh_intents();
         self.reconcile_all(fx);
-        self.flush_requests(fx);
-        let events = self.admissions.configure(self.now, profile);
-        self.drain_admissions(events, fx);
+        self.admissions.configure(self.now, profile);
     }
 
     fn resize(&mut self, slot: u16, width: u32, height: u32, fx: &mut Vec<Effect>) {
@@ -422,12 +415,6 @@ impl Engine {
             }
             Reconcile::Withdraw => {
                 self.set_phase(id, Phase::Idle);
-                if self.unrequested > 0 {
-                    self.unrequested -= 1;
-                } else {
-                    let events = self.admissions.withdraw(self.now);
-                    self.drain_admissions(events, fx);
-                }
                 if !retained {
                     self.remove(id);
                 }
@@ -452,37 +439,17 @@ impl Engine {
 
     fn enqueue(&mut self, id: SessionId) {
         let now = self.now;
-        if let Some(session) = self.sessions.get_mut(&id) {
-            session.phase = Phase::Queued { requested_at: now };
-            self.unrequested += 1;
-        }
+        self.set_phase(id, Phase::Queued { requested_at: now });
     }
 
-    fn flush_requests(&mut self, fx: &mut Vec<Effect>) {
-        while self.unrequested > 0 {
-            self.unrequested -= 1;
-            match self.admissions.request(self.now) {
-                Ok(events) => self.drain_admissions(events, fx),
-                Err(_) => self.defer_last_queued(),
-            }
-        }
+    fn has_queued(&self) -> bool {
+        self.sessions
+            .values()
+            .any(|session| matches!(session.phase, Phase::Queued { .. }))
     }
 
-    fn defer_last_queued(&mut self) {
-        let due = self.now.saturating_add(delay_for(1, Jitter::NONE));
-        let Some(id) = self.queued_by_priority().max_by_key(|(key, _)| *key) else {
-            return;
-        };
-        if let Some(session) = self.sessions.get_mut(&id.1) {
-            session.phase = Phase::Waiting {
-                due,
-                stream: session.intent.stream,
-                revision: session.intent.revision,
-            };
-        }
-    }
-
-    fn queued_by_priority(&self) -> impl Iterator<Item = (PriorityKey, SessionId)> + '_ {
+    fn best_queued(&self) -> Option<SessionId> {
+        let now = self.now;
         self.sessions
             .values()
             .filter_map(|session| match session.phase {
@@ -491,27 +458,30 @@ impl Engine {
                         session.intent.focused,
                         requested_at,
                         session.intent.first_slot,
+                        now,
                     ),
                     session.id,
                 )),
                 _ => None,
             })
+            .min_by_key(|(key, _)| *key)
+            .map(|(_, id)| id)
     }
 
-    fn drain_admissions(&mut self, events: Vec<CoordinatorEvent>, fx: &mut Vec<Effect>) {
-        let mut queue: VecDeque<CoordinatorEvent> = events.into();
-        while let Some(event) = queue.pop_front() {
-            let CoordinatorEvent::Granted(ticket) = event else {
-                continue;
+    fn admit(&mut self, fx: &mut Vec<Effect>) {
+        if self.shutdown || !self.active {
+            self.admissions.withdraw(self.now);
+            return;
+        }
+        loop {
+            let Some(id) = self.best_queued() else {
+                self.admissions.withdraw(self.now);
+                return;
             };
-            let owned = self.admissions.take(ticket);
-            queue.extend(self.admissions.release(self.now, ticket));
-            if !owned {
-                continue;
+            if self.admissions.admit(self.now).is_none() {
+                return;
             }
-            if let Some((_, id)) = self.queued_by_priority().min_by_key(|(key, _)| *key) {
-                self.open(id, fx);
-            }
+            self.open(id, fx);
         }
     }
 
@@ -839,8 +809,7 @@ impl Engine {
         }
         self.shutdown = true;
         self.reconcile_all(fx);
-        let events = self.admissions.dispose(self.now);
-        self.drain_admissions(events, fx);
+        self.admissions.dispose(self.now);
     }
 
     fn run_due(&mut self, fx: &mut Vec<Effect>) {
@@ -874,9 +843,6 @@ impl Engine {
                 Due::Live => self.tick_live(id, fx),
             }
         }
-        self.flush_requests(fx);
-        let events = self.admissions.advance(now);
-        self.drain_admissions(events, fx);
     }
 
     fn tick_live(&mut self, id: SessionId, fx: &mut Vec<Effect>) {

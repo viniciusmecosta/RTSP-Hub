@@ -342,10 +342,13 @@ fn focus_during_backoff_upgrading_stream_reopens_at_once() {
     );
     h.now(vec![Input::Closed(closes(&effects)[0])]);
     assert!(h.view(1).retry_at.is_some());
-    let effects = h.send(
+    let retry_at = h.view(1).retry_at.expect("backoff").get();
+    let mut effects = h.send(
         1_100,
         vec![layout_with(2, simple, vec![slot(1), slot(2)], Some(1))],
     );
+    effects.extend(h.advance_to(1_180));
+    assert!(retry_at > 1_180);
     let reopened = open_for(&effects, 1);
     assert_eq!(reopened.stream, StreamKind::Main);
     assert_eq!(h.view(1).failures, 0);
@@ -448,7 +451,7 @@ fn cancellation_in_each_phase_closes_once_and_clears_deadlines() {
             assert!(after.is_empty(), "{stage:?} {cancel:?} {after:?}");
             assert_eq!(h.engine.next_due(), None, "{stage:?} {cancel:?}");
             let stats = h.engine.stats();
-            assert_eq!(stats.pending_tickets, 0);
+            assert_eq!(stats.queued, 0);
             assert_eq!(stats.coordinator_queued, 0);
             assert_eq!(stats.pending_opens, 0);
             match cancel {
@@ -596,7 +599,6 @@ fn hundred_cycles_return_tables_to_initial_size() {
         assert_eq!(stats.sessions, initial.sessions);
         assert_eq!(stats.indexed_sources, initial.indexed_sources);
         assert_eq!(stats.queued, initial.queued);
-        assert_eq!(stats.pending_tickets, initial.pending_tickets);
         assert_eq!(stats.coordinator_queued, initial.coordinator_queued);
         assert_eq!(stats.coordinator_active, initial.coordinator_active);
         assert_eq!(stats.pending_opens, initial.pending_opens);
@@ -781,7 +783,7 @@ fn shutdown_closes_once_withdraws_queue_and_drains() {
     assert_eq!(close.len(), 1);
     assert_eq!(close[0].session, open.target.session);
     assert_eq!(h.engine.stats().coordinator_queued, 0);
-    assert_eq!(h.engine.stats().pending_tickets, 0);
+    assert_eq!(h.engine.stats().queued, 0);
     let effects = h.now(vec![
         layout(2, &[4], None),
         Input::Lifecycle { active: true },

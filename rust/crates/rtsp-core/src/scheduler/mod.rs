@@ -1,22 +1,37 @@
 use crate::clock::Millis;
 use crate::policy::{
-    AdmissionProfile, ConnectionCoordinator, CoordinatorConfig, CoordinatorEvent, Jitter,
-    PolicyError, TicketId,
+    AdmissionProfile, ConnectionCoordinator, CoordinatorConfig, CoordinatorEvent, Jitter, TicketId,
 };
 
 pub const HEALTH_INTERVAL: Millis = Millis::new(5_000);
 
+pub const AGING_LIMIT: Millis = Millis::new(2_000);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Tier {
+    Aged,
+    Focused,
+    Ordinary,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct PriorityKey {
-    unfocused: bool,
+    tier: Tier,
     requested_at: Millis,
     slot: u16,
 }
 
 impl PriorityKey {
-    pub const fn new(focused: bool, requested_at: Millis, slot: u16) -> Self {
+    pub fn new(focused: bool, requested_at: Millis, slot: u16, now: Millis) -> Self {
+        let tier = if now.saturating_elapsed_since(requested_at) >= AGING_LIMIT {
+            Tier::Aged
+        } else if focused {
+            Tier::Focused
+        } else {
+            Tier::Ordinary
+        };
         Self {
-            unfocused: !focused,
+            tier,
             requested_at,
             slot,
         }
@@ -27,7 +42,8 @@ impl PriorityKey {
 pub(crate) struct Admissions {
     coordinator: ConnectionCoordinator,
     profile: AdmissionProfile,
-    pending: Vec<TicketId>,
+    last_dispatch: Option<Millis>,
+    waiting: Option<TicketId>,
 }
 
 impl Admissions {
@@ -35,62 +51,64 @@ impl Admissions {
         Self {
             coordinator: ConnectionCoordinator::new(CoordinatorConfig::for_profile(profile)),
             profile,
-            pending: Vec::new(),
+            last_dispatch: None,
+            waiting: None,
         }
     }
 
-    pub fn configure(&mut self, now: Millis, profile: AdmissionProfile) -> Vec<CoordinatorEvent> {
+    pub fn configure(&mut self, now: Millis, profile: AdmissionProfile) {
         if self.profile == profile {
-            return self.coordinator.advance(now);
+            return;
         }
+        self.withdraw(now);
         self.profile = profile;
         self.coordinator
-            .configure(now, CoordinatorConfig::for_profile(profile))
+            .configure(now, CoordinatorConfig::for_profile(profile));
     }
 
-    pub fn request(&mut self, now: Millis) -> Result<Vec<CoordinatorEvent>, PolicyError> {
-        let admission = self.coordinator.request(now, 0);
-        let ticket = admission.ticket?;
-        self.pending.push(ticket);
-        Ok(admission.events)
-    }
-
-    pub fn withdraw(&mut self, now: Millis) -> Vec<CoordinatorEvent> {
-        match self.pending.pop() {
-            Some(ticket) => self.coordinator.cancel(now, ticket),
-            None => Vec::new(),
+    pub fn admit(&mut self, now: Millis) -> Option<TicketId> {
+        if self.ready_at().is_some_and(|ready| ready > now) {
+            return None;
         }
-    }
-
-    pub fn take(&mut self, ticket: TicketId) -> bool {
-        match self.pending.iter().position(|pending| *pending == ticket) {
-            Some(position) => {
-                self.pending.remove(position);
-                true
+        let events = match self.waiting {
+            Some(_) => self.coordinator.advance(now),
+            None => {
+                let admission = self.coordinator.request(now, 0);
+                self.waiting = Some(admission.ticket.ok()?);
+                admission.events
             }
-            None => false,
+        };
+        let waiting = self.waiting?;
+        let granted = events.contains(&CoordinatorEvent::Granted(waiting));
+        if !granted {
+            return None;
+        }
+        self.waiting = None;
+        self.coordinator.release(now, waiting);
+        self.last_dispatch = Some(now);
+        Some(waiting)
+    }
+
+    pub fn withdraw(&mut self, now: Millis) {
+        if let Some(ticket) = self.waiting.take() {
+            self.coordinator.cancel(now, ticket);
         }
     }
 
-    pub fn release(&mut self, now: Millis, ticket: TicketId) -> Vec<CoordinatorEvent> {
-        self.coordinator.release(now, ticket)
+    pub fn dispose(&mut self, now: Millis) {
+        self.waiting = None;
+        self.coordinator.dispose(now);
     }
 
-    pub fn advance(&mut self, now: Millis) -> Vec<CoordinatorEvent> {
-        self.coordinator.advance(now)
-    }
-
-    pub fn dispose(&mut self, now: Millis) -> Vec<CoordinatorEvent> {
-        self.pending.clear();
-        self.coordinator.dispose(now)
-    }
-
-    pub fn next_wakeup(&self) -> Option<Millis> {
-        self.coordinator.next_wakeup()
-    }
-
-    pub fn pending(&self) -> usize {
-        self.pending.len()
+    pub fn next_wakeup(&self, demand: bool) -> Option<Millis> {
+        if !demand {
+            return None;
+        }
+        let coordinator = self.waiting.and_then(|_| self.coordinator.next_wakeup());
+        match (self.ready_at(), coordinator) {
+            (Some(a), Some(b)) => Some(a.max(b)),
+            (a, b) => a.or(b),
+        }
     }
 
     pub fn queued(&self) -> usize {
@@ -99,6 +117,11 @@ impl Admissions {
 
     pub fn active(&self) -> usize {
         self.coordinator.active_connections()
+    }
+
+    fn ready_at(&self) -> Option<Millis> {
+        let spacing = CoordinatorConfig::for_profile(self.profile).spacing();
+        self.last_dispatch.map(|last| last.saturating_add(spacing))
     }
 }
 
