@@ -15,8 +15,10 @@
 #include <render.h>
 #include <render_gl.h>
 
+#include <atomic>
 #include <future>
 #include <memory>
+#include <mutex>
 
 #include <flutter/method_channel.h>
 #include <flutter/plugin_registrar_windows.h>
@@ -79,17 +81,38 @@ class VideoOutput {
   void SetSize(std::optional<int64_t> width, std::optional<int64_t> height);
 
  private:
-  struct CallbackState {
+  friend class VideoOutputManager;
+
+  struct CallbackState : public std::enable_shared_from_this<CallbackState> {
+    struct PendingSize {
+      std::optional<int64_t> width;
+      std::optional<int64_t> height;
+    };
+
     CallbackState(VideoOutput* output,
+                  ThreadPool* thread_pool,
                   std::shared_ptr<VideoOutputDiagnostics> metrics)
-        : owner(output), diagnostics(std::move(metrics)) {}
+        : owner(output), pool(thread_pool), diagnostics(std::move(metrics)) {}
 
     void NotifyRender();
+    void SetSize(std::optional<int64_t> width, std::optional<int64_t> height);
+    void ExecutePendingSize();
+    void Cancel();
 
     std::atomic<VideoOutput*> owner;
+    ThreadPool* pool;
     std::shared_ptr<VideoOutputDiagnostics> diagnostics;
+    std::mutex state_mutex;
+    bool cancelled = false;
+    bool has_pending_size = false;
+    bool size_scheduled = false;
+    PendingSize pending_size{};
     std::mutex textures_mutex;
   };
+
+  std::shared_ptr<CallbackState> callback_state() const { return callbacks_; }
+
+  void ConsumePendingSize();
 
   void Render(VideoOutputDiagnostics* diagnostics);
 

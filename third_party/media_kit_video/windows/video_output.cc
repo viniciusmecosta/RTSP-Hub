@@ -28,7 +28,8 @@ VideoOutput::VideoOutput(int64_t handle,
       configuration_(configuration),
       registrar_(registrar),
       thread_pool_ref_(thread_pool_ref),
-      callbacks_(std::make_shared<CallbackState>(this, std::move(diagnostics))) {
+      callbacks_(std::make_shared<CallbackState>(
+          this, thread_pool_ref, std::move(diagnostics))) {
   // The constructor must be invoked through the thread pool, because
   // |ANGLESurfaceManager| & libmpv render context creation can conflict with
   // the existing |Render| or |Resize| calls from another |VideoOutput|
@@ -122,7 +123,7 @@ VideoOutput::VideoOutput(int64_t handle,
 }
 
 VideoOutput::~VideoOutput() {
-  callbacks_->owner = nullptr;
+  callbacks_->Cancel();
   callbacks_->diagnostics->Update([](auto& stats) { stats.destroying = true; });
   int64_t texture_id = 0;
   thread_pool_ref_
@@ -176,6 +177,54 @@ VideoOutput::~VideoOutput() {
     mpv_render_context_free(render_context);
     callbacks->diagnostics->Update([](auto& stats) { stats.closed = true; });
   });
+}
+
+void VideoOutput::CallbackState::Cancel() {
+  std::lock_guard<std::mutex> lock(state_mutex);
+  cancelled = true;
+  owner.store(nullptr, std::memory_order_release);
+  pool = nullptr;
+  has_pending_size = false;
+}
+
+void VideoOutput::CallbackState::SetSize(std::optional<int64_t> width,
+                                         std::optional<int64_t> height) {
+  std::lock_guard<std::mutex> lock(state_mutex);
+  if (cancelled || !owner.load(std::memory_order_relaxed) || !pool) {
+    return;
+  }
+  pending_size = PendingSize{width, height};
+  has_pending_size = true;
+  if (size_scheduled) {
+    return;
+  }
+  size_scheduled = true;
+  try {
+    auto self = shared_from_this();
+    pool->Post([self = std::move(self)] { self->ExecutePendingSize(); });
+  } catch (...) {
+    size_scheduled = false;
+  }
+}
+
+void VideoOutput::CallbackState::ExecutePendingSize() {
+  VideoOutput* output = nullptr;
+  PendingSize size{};
+  {
+    std::lock_guard<std::mutex> lock(state_mutex);
+    size_scheduled = false;
+    if (cancelled || !has_pending_size) {
+      return;
+    }
+    output = owner.load(std::memory_order_relaxed);
+    if (!output) {
+      return;
+    }
+    size = pending_size;
+    has_pending_size = false;
+  }
+  output->width_ = size.width;
+  output->height_ = size.height;
 }
 
 void VideoOutput::CallbackState::NotifyRender() {
@@ -259,16 +308,28 @@ void VideoOutput::SetTextureUpdateCallback(
 
 void VideoOutput::SetSize(std::optional<int64_t> width,
                           std::optional<int64_t> height) {
-  thread_pool_ref_->Post([&, width, height]() {
-    width_ = width;
-    height_ = height;
-  });
+  callbacks_->SetSize(width, height);
+}
+
+void VideoOutput::ConsumePendingSize() {
+  CallbackState::PendingSize size{};
+  {
+    std::lock_guard<std::mutex> lock(callbacks_->state_mutex);
+    if (callbacks_->cancelled || !callbacks_->has_pending_size) {
+      return;
+    }
+    size = callbacks_->pending_size;
+    callbacks_->has_pending_size = false;
+  }
+  width_ = size.width;
+  height_ = size.height;
 }
 
 void VideoOutput::CheckAndResize() {
-  if (!callbacks_->owner.load()) {
+  if (!callbacks_->owner.load(std::memory_order_acquire)) {
     return;
   }
+  ConsumePendingSize();
   // Check if a new texture with different dimensions is needed.
   auto required = GetVideoSize();
   auto required_width = required.width, required_height = required.height;

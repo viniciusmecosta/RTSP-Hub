@@ -50,6 +50,11 @@ class VideoOutputManager {
   ~VideoOutputManager();
 
  private:
+  struct PendingSize {
+    std::optional<int64_t> width;
+    std::optional<int64_t> height;
+  };
+
   std::shared_ptr<VideoOutputDiagnostics> RegisterDiagnostics();
 
   const std::shared_ptr<std::atomic<bool>> diagnostics_enabled_ =
@@ -58,6 +63,11 @@ class VideoOutputManager {
   std::mutex diagnostics_mutex_;
   std::vector<std::shared_ptr<VideoOutputDiagnostics>> diagnostics_;
   std::mutex mutex_ = std::mutex();
+  std::mutex states_mutex_;
+  std::unordered_map<int64_t, std::shared_ptr<VideoOutput::CallbackState>>
+      states_ = {};
+  std::unordered_map<int64_t, PendingSize> pending_sizes_ = {};
+  std::unordered_map<int64_t, int64_t> pending_creates_ = {};
   // All the operations involving ANGLE or EGL or libmpv must be performed on
   // same single thread to prevent any race conditions or invalid ANGLE usage.
   // Not doing so results in access violations & crashes.

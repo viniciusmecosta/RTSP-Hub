@@ -57,6 +57,11 @@ void VideoOutputManager::Create(
     int64_t handle,
     VideoOutputConfiguration configuration,
     std::function<void(int64_t, int64_t, int64_t)> texture_update_callback) {
+  {
+    std::lock_guard<std::mutex> lock(states_mutex_);
+    ++pending_creates_[handle];
+    pending_sizes_.erase(handle);
+  }
   std::thread([=]() {
     std::lock_guard<std::mutex> lock(mutex_);
     if (video_outputs_.find(handle) == video_outputs_.end()) {
@@ -64,7 +69,25 @@ void VideoOutputManager::Create(
           handle, configuration, registrar_, thread_pool_.get(),
           RegisterDiagnostics());
       instance->SetTextureUpdateCallback(texture_update_callback);
+      auto state = instance->callback_state();
       video_outputs_.insert(std::make_pair(handle, std::move(instance)));
+      std::lock_guard<std::mutex> states_lock(states_mutex_);
+      states_[handle] = state;
+      auto pending = pending_sizes_.find(handle);
+      if (pending != pending_sizes_.end()) {
+        state->SetSize(pending->second.width, pending->second.height);
+        pending_sizes_.erase(pending);
+      }
+      auto creating = pending_creates_.find(handle);
+      if (creating != pending_creates_.end() && --creating->second <= 0) {
+        pending_creates_.erase(creating);
+      }
+    } else {
+      std::lock_guard<std::mutex> states_lock(states_mutex_);
+      auto creating = pending_creates_.find(handle);
+      if (creating != pending_creates_.end() && --creating->second <= 0) {
+        pending_creates_.erase(creating);
+      }
     }
   }).detach();
 }
@@ -72,17 +95,25 @@ void VideoOutputManager::Create(
 void VideoOutputManager::SetSize(int64_t handle,
                                  std::optional<int64_t> width,
                                  std::optional<int64_t> height) {
-  std::thread([=]() {
-    std::lock_guard<std::mutex> lock(mutex_);
-    if (video_outputs_.find(handle) != video_outputs_.end()) {
-      video_outputs_[handle]->SetSize(width, height);
-    }
-  }).detach();
+  std::lock_guard<std::mutex> lock(states_mutex_);
+  auto it = states_.find(handle);
+  if (it != states_.end()) {
+    it->second->SetSize(width, height);
+    return;
+  }
+  if (pending_creates_.find(handle) != pending_creates_.end()) {
+    pending_sizes_[handle] = PendingSize{width, height};
+  }
 }
 
 void VideoOutputManager::Dispose(int64_t handle) {
   std::thread([=]() {
     std::lock_guard<std::mutex> lock(mutex_);
+    {
+      std::lock_guard<std::mutex> states_lock(states_mutex_);
+      states_.erase(handle);
+      pending_sizes_.erase(handle);
+    }
     if (video_outputs_.find(handle) != video_outputs_.end()) {
       video_outputs_.erase(handle);
     }
@@ -129,6 +160,12 @@ flutter::EncodableList VideoOutputManager::ReadDiagnostics() {
 
 VideoOutputManager::~VideoOutputManager() {
   std::lock_guard<std::mutex> lock(mutex_);
+  {
+    std::lock_guard<std::mutex> states_lock(states_mutex_);
+    states_.clear();
+    pending_sizes_.clear();
+    pending_creates_.clear();
+  }
   // |VideoOutput| destructor will do the relevant cleanup.
   video_outputs_.clear();
   // This destructor is only called when the plugin is being destroyed i.e. the
