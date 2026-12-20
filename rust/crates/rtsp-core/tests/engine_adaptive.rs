@@ -1706,3 +1706,47 @@ fn resize_and_target_bursts_during_rejections_coalesce_to_single_write() {
         Effect::SetDecodeBudget(t, SkipFrame::Default) if t.session == v.session
     )));
 }
+
+#[test]
+fn resume_serializes_all_main_reopens_after_one_or_two_promotions() {
+    for pause_at in [84_000, 85_500] {
+        for silent in [false, true] {
+            let mut h = loaded_sized_open_cap(15);
+            h.pump(83_000, |_| Reply::Live);
+            h.now(vec![Input::SetAdaptive { enabled: false }]);
+            h.pump(pause_at, |_| Reply::Live);
+            assert!(h.view(1).ready && h.view(2).ready);
+            assert_eq!(h.view(1).stream, StreamKind::Main);
+            assert_eq!(h.view(2).stream == StreamKind::Main, pause_at == 85_500);
+            assert_eq!(h.view(3).stream, StreamKind::Sub);
+            h.now(vec![Input::Lifecycle { active: false }]);
+            let resume = pause_at + 1_000;
+            h.pump(resume, |_| Reply::Live);
+            let start = h.log.len();
+            let first = open_for(&h.now(vec![Input::Lifecycle { active: true }]), 1);
+            h.now(vec![Input::Opened(first.target)]);
+            let completed = if silent {
+                resume + 8_000
+            } else {
+                h.send(resume + 500, vec![Input::FirstFrame(first.target, frame())]);
+                resume + 500
+            };
+            h.pump(resume + 40_000, |cmd| {
+                if silent && cmd.source == source(1) {
+                    Reply::Silent
+                } else {
+                    Reply::Live
+                }
+            });
+            let times: Vec<_> = h.log[start..]
+                .iter()
+                .filter_map(|(t, e)| match e {
+                    Effect::Open(cmd) if cmd.source != source(1) => Some((*t, cmd.source.get())),
+                    _ => None,
+                })
+                .collect();
+            assert!(h.view(2).ready && h.view(3).ready);
+            assert_eq!(times, [(completed + 2_000, 2), (completed + 4_000, 3)]);
+        }
+    }
+}

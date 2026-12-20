@@ -243,7 +243,11 @@ impl Session {
     pub fn is_restoring_stream(&self) -> bool {
         matches!(
             &self.phase,
-            Phase::Closing { .. } | Phase::Queued { .. } | Phase::Opening(_)
+            Phase::Closing {
+                after: AfterClose::Reconcile,
+                ..
+            } | Phase::Queued { .. }
+                | Phase::Opening(_)
         )
     }
 

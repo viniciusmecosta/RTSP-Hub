@@ -300,44 +300,25 @@ impl Engine {
                     self.ignored += 1;
                     return;
                 }
+                if active
+                    && !self.active
+                    && !self.adaptive.prefers_sub_stream()
+                    && !self.adaptive_downgraded.is_empty()
+                {
+                    self.adaptive_downgraded
+                        .extend(self.by_source.keys().copied());
+                }
                 self.active = active;
                 self.adaptive.set_paused(!active, self.now);
-                if !active {
+                if active {
+                    self.refresh_intents();
+                } else {
                     if let Some(source) = self.restoring_source.take() {
-                        let restored = self
-                            .by_source
-                            .get(&source)
-                            .and_then(|id| self.sessions.get(id))
-                            .is_some_and(|session| {
-                                matches!(
-                                    &session.phase,
-                                    Phase::Live(live) if live.attempt.stream == StreamKind::Main
-                                )
-                            });
-                        if !restored {
-                            self.adaptive_downgraded.insert(source);
-                        }
+                        self.adaptive_downgraded.insert(source);
                     }
                     self.next_restore_at = None;
-                    self.reconcile_all(fx);
-                } else {
-                    self.refresh_intents();
-                    self.reconcile_all(fx);
-                    if !self.adaptive.prefers_sub_stream()
-                        && !self.adaptive_downgraded.is_empty()
-                        && self.restoring_source.is_none()
-                    {
-                        self.restoring_source = self
-                            .sessions
-                            .values()
-                            .filter(|session| {
-                                !self.adaptive_downgraded.contains(&session.source)
-                                    && session.is_restoring_stream()
-                            })
-                            .max_by_key(|session| (session.intent.first_slot, session.source))
-                            .map(|session| session.source);
-                    }
                 }
+                self.reconcile_all(fx);
             }
             Input::Resize {
                 slot,
