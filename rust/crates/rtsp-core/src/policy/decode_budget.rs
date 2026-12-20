@@ -5,6 +5,7 @@ pub const APPLY_TIMEOUT: Millis = Millis::new(750);
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SkipFrame {
     NonRef,
+    NonKey,
     Default,
 }
 
@@ -12,6 +13,7 @@ impl SkipFrame {
     pub const fn as_property_value(self) -> &'static str {
         match self {
             Self::NonRef => "nonref",
+            Self::NonKey => "nonkey",
             Self::Default => "default",
         }
     }
@@ -49,19 +51,19 @@ pub enum ApplyOutcome {
 #[derive(Debug, Clone, Copy)]
 struct InFlight {
     token: ApplyToken,
-    background: bool,
+    target: SkipFrame,
     deadline: Millis,
 }
 
 #[derive(Debug, Clone)]
 pub struct DecodeBudget {
-    background: bool,
-    applied: Option<bool>,
+    target: SkipFrame,
+    applied: Option<SkipFrame>,
     disposed: bool,
     latest: Millis,
     next_token: u64,
     in_flight: Option<InFlight>,
-    waiting: Option<bool>,
+    waiting: Option<SkipFrame>,
 }
 
 impl Default for DecodeBudget {
@@ -73,7 +75,7 @@ impl Default for DecodeBudget {
 impl DecodeBudget {
     pub const fn new() -> Self {
         Self {
-            background: false,
+            target: SkipFrame::Default,
             applied: None,
             disposed: false,
             latest: Millis::ZERO,
@@ -84,6 +86,10 @@ impl DecodeBudget {
     }
 
     pub fn applied_background(&self) -> Option<bool> {
+        self.applied.map(|value| value != SkipFrame::Default)
+    }
+
+    pub fn applied_skip_frame(&self) -> Option<SkipFrame> {
         self.applied
     }
 
@@ -96,17 +102,20 @@ impl DecodeBudget {
     }
 
     pub fn set_background(&mut self, now: Millis, background: bool) -> Option<ApplyRequest> {
+        self.set_skip_frame(now, SkipFrame::for_background(background))
+    }
+
+    pub fn set_skip_frame(&mut self, now: Millis, target: SkipFrame) -> Option<ApplyRequest> {
         if self.disposed {
             return None;
         }
         let now = self.observe(now);
         let started = self.expire(now);
-        if self.background == background && (self.is_pending() || self.applied == Some(background))
-        {
+        if self.target == target && (self.is_pending() || self.applied == Some(target)) {
             return started;
         }
-        self.background = background;
-        self.waiting = Some(background);
+        self.target = target;
+        self.waiting = Some(target);
         if self.in_flight.is_some() {
             return started;
         }
@@ -131,7 +140,7 @@ impl DecodeBudget {
         };
         self.in_flight = None;
         if outcome == ApplyOutcome::Applied && !self.disposed {
-            self.applied = Some(flight.background);
+            self.applied = Some(flight.target);
         }
         self.start_waiting(now)
     }
@@ -156,20 +165,20 @@ impl DecodeBudget {
     }
 
     fn start_waiting(&mut self, now: Millis) -> Option<ApplyRequest> {
-        let background = self.waiting.take()?;
-        if self.disposed || self.applied == Some(background) {
+        let target = self.waiting.take()?;
+        if self.disposed || self.applied == Some(target) {
             return None;
         }
         let token = ApplyToken(self.next_token);
         self.next_token = self.next_token.wrapping_add(1).max(1);
         self.in_flight = Some(InFlight {
             token,
-            background,
+            target,
             deadline: now.saturating_add(APPLY_TIMEOUT),
         });
         Some(ApplyRequest {
             token,
-            value: SkipFrame::for_background(background),
+            value: target,
         })
     }
 }

@@ -1,21 +1,23 @@
 mod error;
 mod types;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub use error::EngineError;
 pub use types::{
     Batch, DEFAULT_CLOSE_TIMEOUT, DEFAULT_FIRST_FRAME_TIMEOUT, DEFAULT_OPEN_TIMEOUT,
     ENGINE_VERSION, Effect, EffectError, EffectOutcome, EngineConfig, EngineState, EngineStats,
     FrameInfo, Input, Layout, LayoutSettings, MAX_EVENTS, MAX_PUBLISHED, MAX_SLOTS, MAX_STUCK,
-    OpenCommand, OpenOptions, Sample, SlotSpec, StepOutput, Target,
+    MetricsSample, OpenCommand, OpenOptions, Sample, SlotSpec, StepOutput, Target,
 };
 
+use crate::adaptive::{AdaptiveController, RESTORE_SPACING, WARMUP_DURATION};
 use crate::clock::Millis;
 use crate::ids::{Generation, SessionId};
 use crate::policy::{
     AdmissionProfile, ApplyOutcome, DecodeBudget, DefaultStreamMode, FailureKind, LatencyGuard,
-    PlaybackHealth, RenderSize, bytes_for, delay_for, upgrades_focused_stream, use_main_stream,
+    PlaybackHealth, RenderSize, SkipFrame, StreamKind, bytes_for, delay_for,
+    upgrades_focused_stream, use_main_stream,
 };
 use crate::scheduler::{
     Admissions, HEALTH_INTERVAL, JitterSource, PriorityKey, aging_limit, earliest, open_cap,
@@ -23,6 +25,8 @@ use crate::scheduler::{
 use crate::session::{
     AfterClose, Attempt, FailureCause, Intent, Live, OpId, Opening, Phase, Session, SourceId,
 };
+
+const HIDDEN_TEXTURE_SIDE: u32 = 64;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Reconcile {
@@ -96,6 +100,10 @@ pub struct Engine {
     next_op: u64,
     admissions: Admissions,
     jitter: JitterSource,
+    adaptive: AdaptiveController,
+    adaptive_downgraded: BTreeSet<SourceId>,
+    restoring_source: Option<SourceId>,
+    next_restore_at: Option<Millis>,
     published: EngineState,
     opens: u64,
     closes: u64,
@@ -126,6 +134,10 @@ impl Engine {
             next_op: 1,
             admissions: Admissions::new(AdmissionProfile::Standard),
             jitter: JitterSource::new(config.jitter_seed),
+            adaptive: AdaptiveController::new(config.adaptive),
+            adaptive_downgraded: BTreeSet::new(),
+            restoring_source: None,
+            next_restore_at: None,
             published: EngineState::default(),
             opens: 0,
             closes: 0,
@@ -149,6 +161,7 @@ impl Engine {
             self.apply(event, &mut effects);
         }
         self.run_due(Pass::AfterEvents, &mut effects);
+        self.advance_adaptive(&mut effects);
         self.refresh_recovery();
         self.admit(&mut effects);
         discard_superseded(&mut effects);
@@ -163,11 +176,15 @@ impl Engine {
     }
 
     pub fn next_due(&self) -> Option<Millis> {
-        self.sessions.values().map(Session::deadline).fold(
+        let base = earliest(
             self.admissions
                 .next_wakeup(self.admitting() && self.admissible().is_some()),
-            earliest,
-        )
+            earliest(self.adaptive.next_due(), self.restore_due()),
+        );
+        self.sessions
+            .values()
+            .map(Session::deadline)
+            .fold(base, earliest)
     }
 
     pub fn state(&self) -> EngineState {
@@ -177,6 +194,13 @@ impl Engine {
             published.truncate(MAX_PUBLISHED);
             published.sort_by_key(|session| session.id);
         }
+        let visible = u32::try_from(
+            self.sessions
+                .values()
+                .filter(|session| session.intent.referenced)
+                .count(),
+        )
+        .unwrap_or(u32::MAX);
         let sessions = published
             .into_iter()
             .map(|session| session.view(self.desired(session), self.active))
@@ -185,6 +209,7 @@ impl Engine {
             sessions,
             pending_opens: self.pending_opens(),
             recovery: self.recovery,
+            adaptive: self.adaptive.state(visible),
         }
     }
 
@@ -206,6 +231,8 @@ impl Engine {
             opens: self.opens,
             closes: self.closes,
             ignored_events: self.ignored,
+            adaptive_step: self.adaptive.step(),
+            adaptive_reason: self.adaptive.reason(),
         }
     }
 
@@ -271,6 +298,12 @@ impl Engine {
                     return;
                 }
                 self.active = active;
+                self.adaptive.set_paused(!active, self.now);
+                if !active {
+                    self.adaptive_downgraded.clear();
+                    self.restoring_source = None;
+                    self.next_restore_at = None;
+                }
                 self.reconcile_all(fx);
             }
             Input::Resize {
@@ -281,6 +314,16 @@ impl Engine {
             Input::Opened(target) => self.opened(target),
             Input::FirstFrame(target, frame) => self.first_frame(target, frame, fx),
             Input::Sample(target, sample) => self.sample(target, sample, fx),
+            Input::Metrics(metrics) => self.record_metrics(metrics, fx),
+            Input::SetAdaptive { enabled } => {
+                if self.shutdown {
+                    self.ignored += 1;
+                    return;
+                }
+                if self.adaptive.set_enabled(enabled, self.now) {
+                    self.sync_adaptive_effects(fx);
+                }
+            }
             Input::Failure(target, kind) => {
                 if !self.attempt_matches(target) {
                     self.ignored += 1;
@@ -308,6 +351,7 @@ impl Engine {
             self.ignored += 1;
             return;
         }
+        let needs_warmup = layout_needs_warmup(self.layout.as_ref(), &layout);
         let profile = layout.settings.profile;
         let boxes = layout
             .slots
@@ -328,9 +372,13 @@ impl Engine {
             .collect();
         self.boxes = boxes;
         self.layout = Some(layout);
+        if needs_warmup {
+            self.adaptive.begin_warmup(self.now);
+        }
         self.refresh_intents();
         self.reconcile_all(fx);
-        self.admissions.configure(self.now, profile);
+        self.admissions
+            .configure_adaptive(self.now, profile, self.adaptive.spaces_opens());
     }
 
     fn resize(&mut self, slot: u16, width: u32, height: u32, fx: &mut Vec<Effect>) {
@@ -344,6 +392,11 @@ impl Engine {
     }
 
     fn refresh_intents(&mut self) {
+        let prefer_sub = self.adaptive.prefers_sub_stream();
+        if prefer_sub {
+            self.restoring_source = None;
+            self.next_restore_at = None;
+        }
         let mut wanted: BTreeMap<SourceId, Intent> = BTreeMap::new();
         if let Some(layout) = &self.layout {
             let settings = layout.settings;
@@ -374,7 +427,7 @@ impl Engine {
                     continue;
                 }
                 let focused = focus == Some(slot.source);
-                let stream = use_main_stream(
+                let base_stream = use_main_stream(
                     settings.resource_mode,
                     default_mode,
                     manual,
@@ -382,6 +435,37 @@ impl Engine {
                     slot.has_sub_stream,
                     upgrade,
                 );
+                let eligible_for_sub = slot.has_sub_stream
+                    && manual.is_none()
+                    && !focused
+                    && default_mode == DefaultStreamMode::Auto
+                    && base_stream == StreamKind::Main;
+                let stream = if prefer_sub {
+                    if eligible_for_sub {
+                        self.adaptive_downgraded.insert(slot.source);
+                        StreamKind::Sub
+                    } else {
+                        self.adaptive_downgraded.remove(&slot.source);
+                        base_stream
+                    }
+                } else if !eligible_for_sub {
+                    self.adaptive_downgraded.remove(&slot.source);
+                    base_stream
+                } else if self.adaptive_downgraded.contains(&slot.source) {
+                    let active_sub = self
+                        .by_source
+                        .get(&slot.source)
+                        .and_then(|id| self.sessions.get(id))
+                        .is_some_and(Session::is_active_sub);
+                    if active_sub {
+                        StreamKind::Sub
+                    } else {
+                        self.adaptive_downgraded.remove(&slot.source);
+                        base_stream
+                    }
+                } else {
+                    base_stream
+                };
                 wanted.insert(
                     slot.source,
                     Intent {
@@ -395,6 +479,14 @@ impl Engine {
                     },
                 );
             }
+        }
+        self.adaptive_downgraded
+            .retain(|source| wanted.contains_key(source));
+        if self
+            .restoring_source
+            .is_some_and(|source| !wanted.contains_key(&source))
+        {
+            self.restoring_source = None;
         }
         for session in self.sessions.values_mut() {
             match wanted.remove(&session.source) {
@@ -691,6 +783,8 @@ impl Engine {
         session.phase = Phase::Live(Box::new(Live {
             attempt,
             video: (frame.width, frame.height),
+            live_since: now,
+            network_degraded: false,
             health_due: later(now, HEALTH_INTERVAL),
             probe: None,
             health,
@@ -707,6 +801,7 @@ impl Engine {
     fn adjust_live(&mut self, id: SessionId, fx: &mut Vec<Effect>) {
         let now = self.now;
         let sized = self.config.sized_textures;
+        let reduce_hidden = self.adaptive.reduces_hidden();
         let Some(session) = self.sessions.get_mut(&id) else {
             return;
         };
@@ -715,7 +810,14 @@ impl Engine {
             return;
         };
         let generation = live.attempt.generation;
-        if let Some(request) = live.budget.set_background(now, intent.background) {
+        let skip_frame = if !intent.background {
+            SkipFrame::Default
+        } else if reduce_hidden {
+            SkipFrame::NonKey
+        } else {
+            SkipFrame::NonRef
+        };
+        if let Some(request) = live.budget.set_skip_frame(now, skip_frame) {
             let op = issue(&mut self.next_op);
             live.budget_op = Some((op, request.token));
             fx.push(Effect::SetDecodeBudget(
@@ -727,7 +829,13 @@ impl Engine {
                 request.value,
             ));
         }
-        if sized && let Some(size) = texture_change(live, intent.render_box) {
+        let hidden_reduced = intent.background && reduce_hidden;
+        let effective_box = if hidden_reduced {
+            Some((HIDDEN_TEXTURE_SIDE, HIDDEN_TEXTURE_SIDE))
+        } else {
+            intent.render_box
+        };
+        if sized && let Some(size) = texture_change(live, effective_box) {
             let op = issue(&mut self.next_op);
             fx.push(Effect::SetTextureSize(
                 Target {
@@ -781,6 +889,8 @@ impl Engine {
             return;
         }
         live.probe = None;
+        live.network_degraded =
+            sample.signals.buffering || !sample.signals.playing || sample.signals.end_of_stream;
         if let Some(position) = sample.position_ms {
             live.health.position_changed(position, now);
         }
@@ -943,8 +1053,146 @@ impl Engine {
             return;
         }
         self.shutdown = true;
+        self.adaptive.set_paused(true, self.now);
+        self.adaptive_downgraded.clear();
+        self.restoring_source = None;
+        self.next_restore_at = None;
         self.reconcile_all(fx);
         self.admissions.dispose(self.now);
+    }
+
+    fn record_metrics(&mut self, metrics: MetricsSample, fx: &mut Vec<Effect>) {
+        if self.shutdown || !self.active || self.recovery || !self.adaptive.enabled() {
+            return;
+        }
+        let mut sample = metrics.sample;
+        if let Some((session_id, generation)) = metrics.session {
+            let Some(session) = self.sessions.get(&session_id) else {
+                self.ignored += 1;
+                return;
+            };
+            let Phase::Live(live) = &session.phase else {
+                self.ignored += 1;
+                return;
+            };
+            if !live.attempt.generation.is_current(generation) {
+                self.ignored += 1;
+                return;
+            }
+            if self.now.saturating_elapsed_since(live.live_since) < WARMUP_DURATION {
+                return;
+            }
+            if live.network_degraded {
+                sample.network_issue = true;
+            }
+            if session.intent.background
+                || live.budget.applied_background() == Some(true)
+                || live.budget.is_pending()
+            {
+                sample.intentional_drops = true;
+            }
+        } else if !self.has_healthy_live_session() {
+            return;
+        }
+        if self.adaptive.record(self.now, sample) {
+            self.sync_adaptive_effects(fx);
+        }
+    }
+
+    fn has_healthy_live_session(&self) -> bool {
+        self.sessions.values().any(|session| {
+            matches!(
+                &session.phase,
+                Phase::Live(live)
+                    if !live.network_degraded
+                        && self.now.saturating_elapsed_since(live.live_since) >= WARMUP_DURATION
+            )
+        })
+    }
+
+    fn advance_adaptive(&mut self, fx: &mut Vec<Effect>) {
+        if self.shutdown || !self.active {
+            return;
+        }
+        if self.adaptive.advance(self.now) {
+            self.sync_adaptive_effects(fx);
+        }
+        self.advance_restore(fx);
+    }
+
+    fn sync_adaptive_effects(&mut self, fx: &mut Vec<Effect>) {
+        let profile = self
+            .layout
+            .as_ref()
+            .map_or(AdmissionProfile::Standard, |layout| layout.settings.profile);
+        self.admissions
+            .configure_adaptive(self.now, profile, self.adaptive.spaces_opens());
+        self.refresh_intents();
+        self.reconcile_all(fx);
+        self.advance_restore(fx);
+    }
+
+    fn restore_due(&self) -> Option<Millis> {
+        if !self.active
+            || self.shutdown
+            || self.adaptive.prefers_sub_stream()
+            || self.restoring_source.is_some()
+            || self.adaptive_downgraded.is_empty()
+        {
+            return None;
+        }
+        self.next_restore_at
+    }
+
+    fn advance_restore(&mut self, fx: &mut Vec<Effect>) {
+        if !self.active || self.shutdown || self.adaptive.prefers_sub_stream() {
+            return;
+        }
+        if let Some(source) = self.restoring_source {
+            let still_restoring = self
+                .by_source
+                .get(&source)
+                .and_then(|id| self.sessions.get(id))
+                .is_some_and(Session::is_restoring_stream);
+            if still_restoring {
+                return;
+            }
+            self.restoring_source = None;
+            if !self.adaptive_downgraded.is_empty() {
+                self.next_restore_at = later(self.now, RESTORE_SPACING);
+            } else {
+                self.next_restore_at = None;
+            }
+        }
+        if self.adaptive_downgraded.is_empty() {
+            self.next_restore_at = None;
+            return;
+        }
+        if let Some(due) = self.next_restore_at
+            && self.now < due
+        {
+            return;
+        }
+        let next = self
+            .adaptive_downgraded
+            .iter()
+            .copied()
+            .min_by_key(|source| {
+                let slot = self
+                    .by_source
+                    .get(source)
+                    .and_then(|id| self.sessions.get(id))
+                    .map_or(u16::MAX, |session| session.intent.first_slot);
+                (slot, *source)
+            });
+        let Some(source) = next else {
+            return;
+        };
+        self.adaptive_downgraded.remove(&source);
+        self.restoring_source = Some(source);
+        self.next_restore_at = None;
+        self.refresh_intents();
+        self.reconcile_all(fx);
     }
 
     fn run_due(&mut self, pass: Pass, fx: &mut Vec<Effect>) {
@@ -1112,8 +1360,36 @@ fn larger(current: Option<(u32, u32)>, candidate: Option<(u32, u32)>) -> Option<
     }
 }
 
+fn layout_needs_warmup(previous: Option<&Layout>, next: &Layout) -> bool {
+    let Some(previous) = previous else {
+        return true;
+    };
+    if previous.settings.resource_mode != next.settings.resource_mode
+        || previous.settings.default_stream_mode != next.settings.default_stream_mode
+        || previous.settings.simple_mode != next.settings.simple_mode
+        || previous.settings.manual_stream != next.settings.manual_stream
+    {
+        return true;
+    }
+    let visible = |layout: &Layout| -> BTreeSet<SourceId> {
+        layout
+            .slots
+            .iter()
+            .filter(|slot| slot.visible)
+            .map(|slot| slot.source)
+            .collect()
+    };
+    visible(previous) != visible(next)
+}
+
 fn texture_change(live: &mut Live, render_box: Option<(u32, u32)>) -> Option<Option<RenderSize>> {
-    let (box_width, box_height) = render_box?;
+    let Some((box_width, box_height)) = render_box else {
+        if live.texture.is_some() {
+            live.texture = None;
+            return Some(None);
+        }
+        return None;
+    };
     let (video_width, video_height) = live.video;
     let target = RenderSize::fit(
         video_width,

@@ -128,6 +128,8 @@ pub(crate) struct Opening {
 pub(crate) struct Live {
     pub attempt: Attempt,
     pub video: (u32, u32),
+    pub live_since: Millis,
+    pub network_degraded: bool,
     pub health_due: Option<Millis>,
     pub probe: Option<OpId>,
     pub health: PlaybackHealth,
@@ -223,6 +225,21 @@ impl Session {
 
     pub fn is_retrying(&self) -> bool {
         self.failures > 0
+    }
+
+    pub fn is_active_sub(&self) -> bool {
+        match &self.phase {
+            Phase::Opening(opening) => opening.attempt.stream == StreamKind::Sub,
+            Phase::Live(live) => live.attempt.stream == StreamKind::Sub,
+            _ => false,
+        }
+    }
+
+    pub fn is_restoring_stream(&self) -> bool {
+        matches!(
+            &self.phase,
+            Phase::Closing { .. } | Phase::Queued { .. } | Phase::Opening(_)
+        )
     }
 
     pub fn is_pending_open(&self) -> bool {

@@ -7,7 +7,7 @@
     },
     {
       "name": "tuned",
-      "document": {"version": 1, "epoch": "18446744073709551615", "first_frame_timeout_ms": 1, "open_timeout_ms": 9007199254740991, "close_timeout_ms": 1, "retry_enabled": false, "live_tuning": true, "sized_textures": true, "open_cap": true, "jitter_seed": "42"}
+      "document": {"version": 1, "epoch": "18446744073709551615", "first_frame_timeout_ms": 1, "open_timeout_ms": 9007199254740991, "close_timeout_ms": 1, "retry_enabled": false, "live_tuning": true, "sized_textures": true, "open_cap": true, "adaptive": true, "jitter_seed": "42"}
     }
   ],
   "invalid": [
@@ -20,6 +20,8 @@
     {"name": "missing_jitter_seed", "payload": "{\"version\":1,\"epoch\":\"1\",\"first_frame_timeout_ms\":8000,\"open_timeout_ms\":8000,\"close_timeout_ms\":10000,\"retry_enabled\":true,\"live_tuning\":false,\"sized_textures\":false,\"open_cap\":false}", "status": "format"},
     {"name": "missing_open_cap", "payload": "{\"version\":1,\"epoch\":\"1\",\"first_frame_timeout_ms\":8000,\"open_timeout_ms\":8000,\"close_timeout_ms\":10000,\"retry_enabled\":true,\"live_tuning\":false,\"sized_textures\":false,\"jitter_seed\":\"0\"}", "status": "format"},
     {"name": "open_cap_as_string", "payload": "{\"version\":1,\"epoch\":\"1\",\"first_frame_timeout_ms\":8000,\"open_timeout_ms\":8000,\"close_timeout_ms\":10000,\"retry_enabled\":true,\"live_tuning\":false,\"sized_textures\":false,\"open_cap\":\"true\",\"jitter_seed\":\"0\"}", "status": "format"},
+    {"name": "adaptive_as_string", "payload": "{\"version\":1,\"epoch\":\"1\",\"first_frame_timeout_ms\":8000,\"open_timeout_ms\":8000,\"close_timeout_ms\":10000,\"retry_enabled\":true,\"live_tuning\":false,\"sized_textures\":false,\"open_cap\":false,\"adaptive\":\"true\",\"jitter_seed\":\"0\"}", "status": "format"},
+    {"name": "adaptive_null", "payload": "{\"version\":1,\"epoch\":\"1\",\"first_frame_timeout_ms\":8000,\"open_timeout_ms\":8000,\"close_timeout_ms\":10000,\"retry_enabled\":true,\"live_tuning\":false,\"sized_textures\":false,\"open_cap\":false,\"adaptive\":null,\"jitter_seed\":\"0\"}", "status": "format"},
     {"name": "duplicate_epoch", "payload": "{\"version\":1,\"epoch\":\"1\",\"epoch\":\"2\",\"first_frame_timeout_ms\":8000,\"open_timeout_ms\":8000,\"close_timeout_ms\":10000,\"retry_enabled\":true,\"live_tuning\":false,\"sized_textures\":false,\"open_cap\":false,\"jitter_seed\":\"0\"}", "status": "format"}
   ]
 }

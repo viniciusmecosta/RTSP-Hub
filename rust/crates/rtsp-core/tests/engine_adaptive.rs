@@ -1,0 +1,976 @@
+mod common;
+
+use std::cell::Cell;
+
+use common::*;
+
+struct VirtualClock(Cell<u64>);
+
+impl VirtualClock {
+    fn new(start: u64) -> Self {
+        Self(Cell::new(start))
+    }
+
+    fn set(&self, ms: u64) {
+        self.0.set(ms);
+    }
+
+    fn advance(&self, delta: u64) {
+        self.0.set(self.0.get().saturating_add(delta));
+    }
+}
+
+impl Clock for VirtualClock {
+    fn now(&self) -> Millis {
+        Millis::new(self.0.get())
+    }
+}
+
+fn adaptive_harness(sized_textures: bool, open_cap: bool) -> Harness {
+    let mut config = EngineConfig::new(EPOCH);
+    config.adaptive = true;
+    config.sized_textures = sized_textures;
+    config.open_cap = open_cap;
+    Harness::new(config)
+}
+
+fn quality_auto_settings(profile: AdmissionProfile) -> LayoutSettings {
+    LayoutSettings {
+        profile,
+        resource_mode: ResourceMode::Quality,
+        default_stream_mode: DefaultStreamMode::Auto,
+        simple_mode: false,
+        desktop: true,
+        manual_stream: None,
+        buffer: Millis::new(400),
+    }
+}
+
+fn proc_metrics(sample: AdaptiveSample) -> Input {
+    Input::Metrics(MetricsSample {
+        session: None,
+        sample,
+    })
+}
+
+fn session_metrics(view: SessionView, sample: AdaptiveSample) -> Input {
+    Input::Metrics(MetricsSample {
+        session: Some((view.session, view.generation)),
+        sample,
+    })
+}
+
+fn drops(dropped: u32, total: u32) -> AdaptiveSample {
+    AdaptiveSample {
+        dropped_frames: Some(dropped),
+        total_frames: Some(total),
+        ..AdaptiveSample::default()
+    }
+}
+
+fn queue(p95_us: u64, interval_us: u64) -> AdaptiveSample {
+    AdaptiveSample {
+        render_queue_p95_us: Some(p95_us),
+        frame_interval_us: Some(interval_us),
+        ..AdaptiveSample::default()
+    }
+}
+
+fn both(dropped: u32, total: u32, p95_us: u64, interval_us: u64) -> AdaptiveSample {
+    AdaptiveSample {
+        dropped_frames: Some(dropped),
+        total_frames: Some(total),
+        render_queue_p95_us: Some(p95_us),
+        frame_interval_us: Some(interval_us),
+        ..AdaptiveSample::default()
+    }
+}
+
+fn bring_all_live(h: &mut Harness, until: u64) {
+    h.pump(until, |_| Reply::Live);
+}
+
+fn feed_windows(
+    h: &mut Harness,
+    windows: usize,
+    sample: AdaptiveSample,
+    reply: &impl Fn(&OpenCommand) -> Reply,
+) {
+    let mut pending = Vec::new();
+    for _ in 0..windows {
+        let target = h.now + WINDOW_DURATION.get();
+        while let Some(due) = h.engine.next_due() {
+            if due.get() >= target {
+                break;
+            }
+            let fx = h.send(due.get(), vec![Input::Tick]);
+            pending.extend(fx);
+            drain_pending(h, &mut pending, reply);
+        }
+        let fx = h.send(target, vec![proc_metrics(sample)]);
+        pending.extend(fx);
+        drain_pending(h, &mut pending, reply);
+    }
+}
+
+fn drain_pending(
+    h: &mut Harness,
+    pending: &mut Vec<Effect>,
+    reply: &impl Fn(&OpenCommand) -> Reply,
+) {
+    while !pending.is_empty() {
+        let events: Vec<Input> = pending
+            .drain(..)
+            .flat_map(|effect| respond(effect, h.now, reply))
+            .collect();
+        if events.is_empty() {
+            break;
+        }
+        for chunk in events.chunks(32) {
+            pending.extend(h.now(chunk.to_vec()));
+        }
+    }
+}
+
+#[test]
+fn missing_sensors_and_unreliable_denominators_disable_signals() {
+    let clock = VirtualClock::new(0);
+    let mut ctrl = AdaptiveController::started_at(true, clock.now());
+
+    for sample in [
+        AdaptiveSample::default(),
+        AdaptiveSample {
+            dropped_frames: Some(50),
+            total_frames: None,
+            ..AdaptiveSample::default()
+        },
+        AdaptiveSample {
+            dropped_frames: Some(50),
+            total_frames: Some(0),
+            ..AdaptiveSample::default()
+        },
+        AdaptiveSample {
+            render_queue_p95_us: Some(500_000),
+            frame_interval_us: None,
+            ..AdaptiveSample::default()
+        },
+        AdaptiveSample {
+            render_queue_p95_us: Some(500_000),
+            frame_interval_us: Some(0),
+            ..AdaptiveSample::default()
+        },
+    ] {
+        for _ in 0..6 {
+            clock.advance(WINDOW_DURATION.get());
+            ctrl.record_with_clock(&clock, sample);
+            ctrl.advance_with_clock(&clock);
+            assert_eq!(ctrl.step(), AdaptiveStep::None);
+            assert_eq!(ctrl.reason(), AdaptiveReason::None);
+            assert_eq!(ctrl.next_due(), None);
+        }
+    }
+}
+
+#[test]
+fn exact_thresholds_for_drops_and_render_queue() {
+    let clock = VirtualClock::new(0);
+    let mut ctrl = AdaptiveController::started_at(true, clock.now());
+    clock.set(WARMUP_DURATION.get());
+
+    for _ in 0..6 {
+        clock.advance(WINDOW_DURATION.get());
+        ctrl.record_with_clock(&clock, drops(3, 100));
+        ctrl.advance_with_clock(&clock);
+    }
+    assert_eq!(ctrl.step(), AdaptiveStep::None);
+
+    for _ in 0..2 {
+        clock.advance(WINDOW_DURATION.get());
+        ctrl.record_with_clock(&clock, drops(31, 1000));
+        ctrl.advance_with_clock(&clock);
+    }
+    assert_eq!(ctrl.step(), AdaptiveStep::None);
+
+    clock.advance(WINDOW_DURATION.get());
+    ctrl.record_with_clock(&clock, drops(31, 1000));
+    ctrl.advance_with_clock(&clock);
+    assert_eq!(ctrl.step(), AdaptiveStep::DeferAndSpace);
+    assert_eq!(ctrl.reason(), AdaptiveReason::FrameDrops);
+
+    for _ in 0..14 {
+        clock.advance(WINDOW_DURATION.get());
+        ctrl.record_with_clock(&clock, drops(1, 100));
+        ctrl.advance_with_clock(&clock);
+    }
+    assert_eq!(ctrl.step(), AdaptiveStep::DeferAndSpace);
+
+    for _ in 0..11 {
+        clock.advance(WINDOW_DURATION.get());
+        ctrl.record_with_clock(&clock, drops(9, 1000));
+        ctrl.advance_with_clock(&clock);
+    }
+    assert_eq!(ctrl.step(), AdaptiveStep::DeferAndSpace);
+
+    clock.advance(WINDOW_DURATION.get());
+    ctrl.record_with_clock(&clock, drops(9, 1000));
+    ctrl.advance_with_clock(&clock);
+    assert_eq!(ctrl.step(), AdaptiveStep::None);
+    assert_eq!(ctrl.reason(), AdaptiveReason::None);
+
+    let interval = 16_667u64;
+    let clock_q = VirtualClock::new(0);
+    let mut ctrl_q = AdaptiveController::started_at(true, clock_q.now());
+    clock_q.set(WARMUP_DURATION.get());
+
+    for _ in 0..6 {
+        clock_q.advance(WINDOW_DURATION.get());
+        ctrl_q.record_with_clock(&clock_q, queue(interval * 2, interval));
+        ctrl_q.advance_with_clock(&clock_q);
+    }
+    assert_eq!(ctrl_q.step(), AdaptiveStep::None);
+
+    for _ in 0..3 {
+        clock_q.advance(WINDOW_DURATION.get());
+        ctrl_q.record_with_clock(&clock_q, queue(interval * 2 + 1, interval));
+        ctrl_q.advance_with_clock(&clock_q);
+    }
+    assert_eq!(ctrl_q.step(), AdaptiveStep::DeferAndSpace);
+    assert_eq!(ctrl_q.reason(), AdaptiveReason::RenderQueue);
+
+    for _ in 0..14 {
+        clock_q.advance(WINDOW_DURATION.get());
+        ctrl_q.record_with_clock(&clock_q, queue(interval, interval));
+        ctrl_q.advance_with_clock(&clock_q);
+    }
+    assert_eq!(ctrl_q.step(), AdaptiveStep::DeferAndSpace);
+
+    for _ in 0..11 {
+        clock_q.advance(WINDOW_DURATION.get());
+        ctrl_q.record_with_clock(&clock_q, queue(interval - 1, interval));
+        ctrl_q.advance_with_clock(&clock_q);
+    }
+    assert_eq!(ctrl_q.step(), AdaptiveStep::DeferAndSpace);
+
+    clock_q.advance(WINDOW_DURATION.get());
+    ctrl_q.record_with_clock(&clock_q, queue(interval - 1, interval));
+    ctrl_q.advance_with_clock(&clock_q);
+    assert_eq!(ctrl_q.step(), AdaptiveStep::None);
+    assert_eq!(ctrl_q.reason(), AdaptiveReason::None);
+}
+
+#[test]
+fn combined_reason_and_minimum_interval_prevent_flapping() {
+    let clock = VirtualClock::new(0);
+    let mut ctrl = AdaptiveController::started_at(true, clock.now());
+    clock.set(WARMUP_DURATION.get());
+
+    for _ in 0..3 {
+        clock.advance(WINDOW_DURATION.get());
+        ctrl.record_with_clock(&clock, both(10, 100, 40_000, 16_667));
+        ctrl.advance_with_clock(&clock);
+    }
+    assert_eq!(ctrl.step(), AdaptiveStep::DeferAndSpace);
+    assert_eq!(ctrl.reason(), AdaptiveReason::FrameDropsAndRenderQueue);
+    let first_change = clock.now().get();
+
+    for _ in 0..5 {
+        clock.advance(WINDOW_DURATION.get());
+        ctrl.record_with_clock(&clock, drops(10, 100));
+        ctrl.advance_with_clock(&clock);
+        assert_eq!(ctrl.step(), AdaptiveStep::DeferAndSpace);
+    }
+    assert_eq!(clock.now().get() - first_change, 25_000);
+
+    clock.advance(WINDOW_DURATION.get());
+    ctrl.record_with_clock(&clock, drops(10, 100));
+    ctrl.advance_with_clock(&clock);
+    assert_eq!(clock.now().get() - first_change, MIN_CHANGE_INTERVAL.get());
+    assert_eq!(ctrl.step(), AdaptiveStep::ReduceHidden);
+    assert_eq!(ctrl.reason(), AdaptiveReason::FrameDrops);
+
+    for _ in 0..12 {
+        clock.advance(WINDOW_DURATION.get());
+        ctrl.record_with_clock(&clock, both(0, 100, 8_000, 16_667));
+        ctrl.advance_with_clock(&clock);
+    }
+    assert_eq!(ctrl.step(), AdaptiveStep::DeferAndSpace);
+    let recovered_at = clock.now().get();
+
+    for _ in 0..5 {
+        clock.advance(WINDOW_DURATION.get());
+        ctrl.record_with_clock(&clock, drops(10, 100));
+        ctrl.advance_with_clock(&clock);
+        assert_eq!(ctrl.step(), AdaptiveStep::DeferAndSpace);
+    }
+    assert_eq!(clock.now().get() - recovered_at, 25_000);
+    clock.advance(WINDOW_DURATION.get());
+    ctrl.record_with_clock(&clock, drops(10, 100));
+    ctrl.advance_with_clock(&clock);
+    assert_eq!(ctrl.step(), AdaptiveStep::ReduceHidden);
+}
+
+#[test]
+fn oscillation_never_triggers_flapping() {
+    let clock = VirtualClock::new(0);
+    let mut ctrl = AdaptiveController::started_at(true, clock.now());
+    clock.set(WARMUP_DURATION.get());
+
+    for _ in 0..30 {
+        for _ in 0..2 {
+            clock.advance(WINDOW_DURATION.get());
+            ctrl.record_with_clock(&clock, drops(15, 100));
+            ctrl.advance_with_clock(&clock);
+        }
+        clock.advance(WINDOW_DURATION.get());
+        ctrl.record_with_clock(&clock, drops(2, 100));
+        ctrl.advance_with_clock(&clock);
+        assert_eq!(ctrl.step(), AdaptiveStep::None);
+    }
+}
+
+#[test]
+fn ignores_warmup_pause_network_failure_and_intentional_drops() {
+    let mut h = adaptive_harness(false, false);
+    h.send(
+        0,
+        vec![layout_with(
+            1,
+            quality_auto_settings(AdmissionProfile::Standard),
+            vec![slot(1), slot(2)],
+            None,
+        )],
+    );
+    bring_all_live(&mut h, 1_000);
+
+    for t in [2_000, 3_000, 4_000, 4_999] {
+        h.send(t, vec![proc_metrics(drops(50, 100))]);
+    }
+    assert_eq!(h.state().adaptive.step, AdaptiveStep::None);
+
+    h.advance_to(6_000);
+    let v1 = h.view(1);
+    h.send(
+        6_000,
+        vec![session_metrics(
+            v1,
+            AdaptiveSample {
+                dropped_frames: Some(50),
+                total_frames: Some(100),
+                intentional_drops: true,
+                ..AdaptiveSample::default()
+            },
+        )],
+    );
+    h.advance_to(10_000);
+    for _ in 0..5 {
+        let next = h.now + WINDOW_DURATION.get();
+        h.send(
+            next,
+            vec![proc_metrics(AdaptiveSample {
+                dropped_frames: Some(50),
+                total_frames: Some(100),
+                network_issue: true,
+                ..AdaptiveSample::default()
+            })],
+        );
+    }
+    assert_eq!(h.state().adaptive.step, AdaptiveStep::None);
+
+    let effects = h.send(h.now + 1_000, vec![Input::Lifecycle { active: false }]);
+    let mut pending = effects;
+    drain_pending(&mut h, &mut pending, &|_| Reply::Live);
+    for _ in 0..5 {
+        let next = h.now + WINDOW_DURATION.get();
+        h.send(next, vec![proc_metrics(drops(50, 100))]);
+    }
+    assert_eq!(h.state().adaptive.step, AdaptiveStep::None);
+
+    h.send(h.now + 1_000, vec![Input::Lifecycle { active: true }]);
+    let resumed_at = h.now;
+    bring_all_live(&mut h, resumed_at + 1_000);
+    for offset in [1_500, 2_500, 3_500, 4_500] {
+        h.send(resumed_at + offset, vec![proc_metrics(drops(50, 100))]);
+    }
+    assert_eq!(h.state().adaptive.step, AdaptiveStep::None);
+}
+
+#[test]
+fn bad_network_buffering_and_failures_do_not_trigger_adaptation() {
+    let mut h = adaptive_harness(false, false);
+    h.send(
+        0,
+        vec![layout_with(
+            1,
+            quality_auto_settings(AdmissionProfile::Standard),
+            vec![slot(1), slot(2)],
+            None,
+        )],
+    );
+    bring_all_live(&mut h, 1_000);
+    h.advance_to(5_000);
+
+    let v1 = h.view(1);
+    let v2 = h.view(2);
+    let mut pending = h.send(
+        5_500,
+        vec![Input::Failure(
+            Target {
+                session: v1.session,
+                generation: v1.generation,
+                op: OpId::new(1),
+            },
+            FailureKind::Timeout,
+        )],
+    );
+    drain_pending(&mut h, &mut pending, &|open| {
+        if open.source == source(1) {
+            Reply::Fail(FailureKind::Unreachable)
+        } else {
+            Reply::Live
+        }
+    });
+
+    for _ in 0..4 {
+        let due = h.now + HEALTH_INTERVAL.get();
+        let fx = h.send(due, vec![Input::Tick]);
+        let mut replies = Vec::new();
+        for effect in fx {
+            match effect {
+                Effect::ProbeHealth(target) if target.session == v2.session => {
+                    replies.push(Input::Sample(
+                        target,
+                        Sample {
+                            position_ms: Some(h.now as i64),
+                            signals: HealthSignals {
+                                playing: true,
+                                buffering: true,
+                                video_pts: Some(h.now as f64 / 1000.0),
+                                input_bytes_per_second: Some(1_000.0),
+                                end_of_stream: false,
+                            },
+                            buffered_seconds: Some(0.1),
+                        },
+                    ));
+                }
+                other => replies.extend(respond(other, h.now, &|open| {
+                    if open.source == source(1) {
+                        Reply::Fail(FailureKind::Timeout)
+                    } else {
+                        Reply::Live
+                    }
+                })),
+            }
+        }
+        if !replies.is_empty() {
+            let mut next_fx = h.now(replies);
+            drain_pending(&mut h, &mut next_fx, &|open| {
+                if open.source == source(1) {
+                    Reply::Fail(FailureKind::Timeout)
+                } else {
+                    Reply::Live
+                }
+            });
+        }
+        let current_v2 = h.view(2);
+        h.now(vec![
+            session_metrics(current_v2, drops(25, 100)),
+            proc_metrics(queue(60_000, 16_667)),
+        ]);
+    }
+    assert_eq!(h.state().adaptive.step, AdaptiveStep::None);
+}
+
+#[test]
+fn background_session_drops_are_treated_as_intentional() {
+    let mut h = adaptive_harness(false, false);
+    h.send(
+        0,
+        vec![layout_with(
+            1,
+            quality_auto_settings(AdmissionProfile::Standard),
+            vec![slot(1), slot(2)],
+            Some(1),
+        )],
+    );
+    bring_all_live(&mut h, 1_000);
+    h.advance_to(5_000);
+
+    let bg = h.view(2);
+    for _ in 0..5 {
+        let next = h.now + WINDOW_DURATION.get();
+        let fx = h.send(next, vec![session_metrics(bg, drops(40, 100))]);
+        let mut pending = fx;
+        drain_pending(&mut h, &mut pending, &|_| Reply::Live);
+    }
+    assert_eq!(h.state().adaptive.step, AdaptiveStep::None);
+}
+
+#[test]
+fn stale_generation_metrics_are_discarded() {
+    let mut h = adaptive_harness(false, false);
+    h.send(
+        0,
+        vec![layout_with(
+            1,
+            quality_auto_settings(AdmissionProfile::Standard),
+            vec![slot(1)],
+            None,
+        )],
+    );
+    bring_all_live(&mut h, 1_000);
+    let old = h.view(1);
+
+    let mut pending = h.send(
+        2_000,
+        vec![layout_with(
+            2,
+            quality_auto_settings(AdmissionProfile::Standard),
+            vec![SlotSpec {
+                source: source(1),
+                visible: true,
+                has_sub_stream: true,
+                revision: 2,
+            }],
+            None,
+        )],
+    );
+    drain_pending(&mut h, &mut pending, &|_| Reply::Live);
+    h.advance_to(10_000);
+
+    let before_ignored = h.engine.stats().ignored_events;
+    for _ in 0..4 {
+        let next = h.now + WINDOW_DURATION.get();
+        h.send(next, vec![session_metrics(old, drops(50, 100))]);
+    }
+    assert_eq!(h.state().adaptive.step, AdaptiveStep::None);
+    assert!(h.engine.stats().ignored_events >= before_ignored + 4);
+}
+
+#[test]
+fn relief_order_applies_spacing_hidden_reduction_substream_and_page_suggestion() {
+    let mut h = adaptive_harness(true, false);
+    let slots = vec![
+        slot(1),
+        slot(2),
+        slot(3),
+        SlotSpec {
+            source: source(4),
+            visible: true,
+            has_sub_stream: false,
+            revision: 1,
+        },
+    ];
+    h.send(
+        0,
+        vec![layout_with(
+            1,
+            quality_auto_settings(AdmissionProfile::Standard),
+            slots.clone(),
+            Some(1),
+        )],
+    );
+    bring_all_live(&mut h, 2_000);
+    for idx in 0..4 {
+        h.now(vec![Input::Resize {
+            slot: idx,
+            width: 640,
+            height: 360,
+        }]);
+    }
+    h.advance_to(5_000);
+
+    feed_windows(&mut h, 3, drops(10, 100), &|_| Reply::Live);
+    assert_eq!(h.state().adaptive.step, AdaptiveStep::DeferAndSpace);
+    assert_eq!(h.state().adaptive.reason, AdaptiveReason::FrameDrops);
+    assert_eq!(h.state().adaptive.suggested_page_size, None);
+
+    let mut with_extra = slots.clone();
+    with_extra.push(slot(5));
+    with_extra.push(slot(6));
+    let spacing_start = h.now + 500;
+    let first_fx = h.send(
+        spacing_start,
+        vec![layout_with(
+            2,
+            quality_auto_settings(AdmissionProfile::Standard),
+            with_extra,
+            Some(1),
+        )],
+    );
+    let open5 = open_for(&first_fx, 5);
+    let open5_at = h.now;
+    let mut pending = first_fx;
+    drain_pending(&mut h, &mut pending, &|_| Reply::Live);
+    h.pump(open5_at + 400, |_| Reply::Live);
+    let open6_at = h
+        .log
+        .iter()
+        .filter_map(|(at, fx)| match fx {
+            Effect::Open(cmd) if cmd.source == source(6) => Some(*at),
+            _ => None,
+        })
+        .next()
+        .expect("source 6 opened");
+    assert_eq!(open5.source, source(5));
+    assert_eq!(open6_at - open5_at, 360);
+
+    h.send(
+        h.now + 100,
+        vec![layout_with(
+            3,
+            quality_auto_settings(AdmissionProfile::Standard),
+            slots.clone(),
+            Some(1),
+        )],
+    );
+    let after_restore_layout = h.now;
+    bring_all_live(&mut h, after_restore_layout + WARMUP_DURATION.get());
+
+    let log_before_step2 = h.log.len();
+    feed_windows(&mut h, 6, drops(10, 100), &|_| Reply::Live);
+    assert_eq!(h.state().adaptive.step, AdaptiveStep::ReduceHidden);
+
+    let step2_effects: Vec<Effect> = h.log[log_before_step2..]
+        .iter()
+        .map(|(_, fx)| *fx)
+        .collect();
+    let v1 = h.view(1);
+    let v2 = h.view(2);
+    assert!(step2_effects.iter().any(|fx| matches!(
+        fx,
+        Effect::SetDecodeBudget(t, SkipFrame::NonKey) if t.session == v2.session
+    )));
+    assert!(!step2_effects.iter().any(|fx| matches!(
+        fx,
+        Effect::SetDecodeBudget(t, SkipFrame::NonKey) if t.session == v1.session
+    )));
+    assert!(step2_effects.iter().any(|fx| matches!(
+        fx,
+        Effect::SetTextureSize(t, Some(size))
+            if t.session == v2.session && size.width() == 114 && size.height() == 64
+    )));
+
+    feed_windows(&mut h, 6, drops(10, 100), &|_| Reply::Live);
+    assert_eq!(h.state().adaptive.step, AdaptiveStep::PreferSubStream);
+    assert_eq!(h.view(1).stream, StreamKind::Main);
+    assert_eq!(h.view(2).stream, StreamKind::Sub);
+    assert_eq!(h.view(3).stream, StreamKind::Sub);
+    assert_eq!(h.view(4).stream, StreamKind::Main);
+    assert_eq!(h.state().sessions.len(), 4);
+
+    feed_windows(&mut h, 6, drops(10, 100), &|_| Reply::Live);
+    assert_eq!(h.state().adaptive.step, AdaptiveStep::SuggestSmallerPage);
+    assert_eq!(h.state().adaptive.suggested_page_size, Some(2));
+    assert_eq!(h.state().sessions.len(), 4);
+}
+
+#[test]
+fn manual_hd_and_manual_focus_always_win_over_adaptation() {
+    let mut h = adaptive_harness(false, false);
+    let slots = vec![slot(1), slot(2), slot(3), slot(4)];
+    h.send(
+        0,
+        vec![layout_with(
+            1,
+            quality_auto_settings(AdmissionProfile::Standard),
+            slots.clone(),
+            None,
+        )],
+    );
+    bring_all_live(&mut h, 2_000);
+    h.advance_to(5_000);
+
+    feed_windows(&mut h, 3, drops(10, 100), &|_| Reply::Live);
+    feed_windows(&mut h, 6, drops(10, 100), &|_| Reply::Live);
+    feed_windows(&mut h, 6, drops(10, 100), &|_| Reply::Live);
+    assert_eq!(h.state().adaptive.step, AdaptiveStep::PreferSubStream);
+    for id in 1..=4 {
+        assert_eq!(h.view(id).stream, StreamKind::Sub);
+    }
+
+    let mut pending = h.send(
+        h.now + 500,
+        vec![layout_with(
+            2,
+            quality_auto_settings(AdmissionProfile::Standard),
+            slots.clone(),
+            Some(2),
+        )],
+    );
+    drain_pending(&mut h, &mut pending, &|_| Reply::Live);
+    h.pump(h.now + 1_000, |_| Reply::Live);
+    assert_eq!(h.view(2).stream, StreamKind::Main);
+    assert_eq!(h.view(1).stream, StreamKind::Sub);
+    assert_eq!(h.view(3).stream, StreamKind::Sub);
+    assert_eq!(h.view(4).stream, StreamKind::Sub);
+
+    let mut manual_hd = quality_auto_settings(AdmissionProfile::Standard);
+    manual_hd.manual_stream = Some(StreamKind::Main);
+    let mut pending = h.send(
+        h.now + 500,
+        vec![layout_with(3, manual_hd, slots.clone(), None)],
+    );
+    drain_pending(&mut h, &mut pending, &|_| Reply::Live);
+    h.pump(h.now + 2_000, |_| Reply::Live);
+    for id in 1..=4 {
+        assert_eq!(h.view(id).stream, StreamKind::Main);
+    }
+    assert_eq!(h.state().adaptive.step, AdaptiveStep::PreferSubStream);
+}
+
+#[test]
+fn explicit_default_main_stream_is_never_downgraded() {
+    let mut h = adaptive_harness(false, false);
+    let mut settings = quality_auto_settings(AdmissionProfile::Standard);
+    settings.default_stream_mode = DefaultStreamMode::Main;
+    h.send(
+        0,
+        vec![layout_with(1, settings, vec![slot(1), slot(2)], None)],
+    );
+    bring_all_live(&mut h, 2_000);
+    h.advance_to(5_000);
+
+    feed_windows(&mut h, 3, drops(10, 100), &|_| Reply::Live);
+    feed_windows(&mut h, 6, drops(10, 100), &|_| Reply::Live);
+    feed_windows(&mut h, 6, drops(10, 100), &|_| Reply::Live);
+    assert_eq!(h.state().adaptive.step, AdaptiveStep::PreferSubStream);
+    assert_eq!(h.view(1).stream, StreamKind::Main);
+    assert_eq!(h.view(2).stream, StreamKind::Main);
+}
+
+#[test]
+fn recovery_restores_quality_one_camera_at_a_time_spaced() {
+    let mut h = adaptive_harness(false, false);
+    h.send(
+        0,
+        vec![layout_with(
+            1,
+            quality_auto_settings(AdmissionProfile::Standard),
+            vec![slot(1), slot(2), slot(3), slot(4)],
+            None,
+        )],
+    );
+    bring_all_live(&mut h, 2_000);
+    h.advance_to(5_000);
+
+    feed_windows(&mut h, 3, drops(10, 100), &|_| Reply::Live);
+    feed_windows(&mut h, 6, drops(10, 100), &|_| Reply::Live);
+    feed_windows(&mut h, 6, drops(10, 100), &|_| Reply::Live);
+    assert_eq!(h.state().adaptive.step, AdaptiveStep::PreferSubStream);
+    for id in 1..=4 {
+        assert_eq!(h.view(id).stream, StreamKind::Sub);
+    }
+
+    let before_recovery = h.log.len();
+    feed_windows(&mut h, 12, drops(0, 100), &|_| Reply::Live);
+    assert_eq!(h.state().adaptive.step, AdaptiveStep::ReduceHidden);
+
+    h.pump(h.now + 10_000, |_| Reply::Live);
+    for id in 1..=4 {
+        assert_eq!(h.view(id).stream, StreamKind::Main);
+    }
+
+    let main_opens: Vec<(u64, u64)> = h.log[before_recovery..]
+        .iter()
+        .filter_map(|(at, fx)| match fx {
+            Effect::Open(cmd) if cmd.stream == StreamKind::Main => Some((cmd.source.get(), *at)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(main_opens.len(), 4);
+    assert_eq!(
+        main_opens.iter().map(|(src, _)| *src).collect::<Vec<_>>(),
+        vec![1, 2, 3, 4]
+    );
+    for pair in main_opens.windows(2) {
+        assert!(
+            pair[1].1 >= pair[0].1 + RESTORE_SPACING.get(),
+            "expected spacing >= {}, got {:?}",
+            RESTORE_SPACING.get(),
+            pair
+        );
+    }
+}
+
+#[test]
+fn disabling_adaptation_recovers_immediately_and_restores_gradually() {
+    let mut h = adaptive_harness(true, false);
+    h.send(
+        0,
+        vec![layout_with(
+            1,
+            quality_auto_settings(AdmissionProfile::Standard),
+            vec![slot(1), slot(2), slot(3)],
+            None,
+        )],
+    );
+    bring_all_live(&mut h, 2_000);
+    h.advance_to(5_000);
+
+    feed_windows(&mut h, 3, drops(10, 100), &|_| Reply::Live);
+    feed_windows(&mut h, 6, drops(10, 100), &|_| Reply::Live);
+    feed_windows(&mut h, 6, drops(10, 100), &|_| Reply::Live);
+    assert_eq!(h.state().adaptive.step, AdaptiveStep::PreferSubStream);
+    h.pump(h.now + 2_000, |_| Reply::Live);
+    for id in 1..=3 {
+        assert_eq!(h.view(id).stream, StreamKind::Sub);
+        assert!(h.view(id).ready);
+    }
+
+    let before_disable = h.log.len();
+    let fx = h.send(h.now + 100, vec![Input::SetAdaptive { enabled: false }]);
+    assert_eq!(h.state().adaptive, AdaptiveState::disabled());
+    assert_eq!(closes(&fx).len(), 1);
+    let mut pending = fx;
+    drain_pending(&mut h, &mut pending, &|_| Reply::Live);
+    assert_eq!(h.view(1).stream, StreamKind::Main);
+    assert_eq!(h.view(2).stream, StreamKind::Sub);
+    assert_eq!(h.view(3).stream, StreamKind::Sub);
+
+    h.pump(h.now + 8_000, |_| Reply::Live);
+    for id in 1..=3 {
+        assert_eq!(h.view(id).stream, StreamKind::Main);
+    }
+    let main_opens: Vec<u64> = h.log[before_disable..]
+        .iter()
+        .filter_map(|(at, fx)| match fx {
+            Effect::Open(cmd) if cmd.stream == StreamKind::Main => Some(*at),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(main_opens.len(), 3);
+    assert!(main_opens[1] >= main_opens[0] + RESTORE_SPACING.get());
+    assert!(main_opens[2] >= main_opens[1] + RESTORE_SPACING.get());
+
+    for _ in 0..5 {
+        let next = h.now + WINDOW_DURATION.get();
+        h.send(next, vec![proc_metrics(drops(50, 100))]);
+    }
+    assert_eq!(h.state().adaptive, AdaptiveState::disabled());
+}
+
+#[test]
+fn disabled_flag_matches_unadapted_behavior_identically() {
+    let mut baseline = Harness::standard();
+    let mut with_metrics = Harness::standard();
+    let init = layout_with(
+        1,
+        quality_auto_settings(AdmissionProfile::Standard),
+        vec![slot(1), slot(2), slot(3), slot(4)],
+        Some(1),
+    );
+    baseline.send(0, vec![init.clone()]);
+    with_metrics.send(0, vec![init]);
+    bring_all_live(&mut baseline, 2_000);
+    bring_all_live(&mut with_metrics, 2_000);
+
+    for step in 1..=10u64 {
+        let at = 5_000 + step * WINDOW_DURATION.get();
+        let fx_a = baseline.send(at, vec![Input::Tick]);
+        let fx_b = with_metrics.send(at, vec![proc_metrics(both(50, 100, 90_000, 16_667))]);
+        assert_eq!(fx_a, fx_b);
+        assert_eq!(baseline.state(), with_metrics.state());
+        assert_eq!(baseline.engine.next_due(), with_metrics.engine.next_due());
+    }
+}
+
+#[test]
+fn page_size_suggestions_step_down_cleanly() {
+    assert_eq!(suggested_page_size(0), None);
+    assert_eq!(suggested_page_size(1), None);
+    assert_eq!(suggested_page_size(2), Some(1));
+    assert_eq!(suggested_page_size(4), Some(2));
+    assert_eq!(suggested_page_size(6), Some(4));
+    assert_eq!(suggested_page_size(9), Some(6));
+    assert_eq!(suggested_page_size(16), Some(9));
+    assert_eq!(suggested_page_size(25), Some(16));
+}
+
+#[test]
+fn standalone_controller_handles_clock_regression_and_extreme_timestamps() {
+    let mut ctrl = AdaptiveController::started_at(true, Millis::new(10_000));
+    ctrl.record(Millis::new(5_000), drops(50, 100));
+    ctrl.advance(Millis::new(5_000));
+    assert_eq!(ctrl.step(), AdaptiveStep::None);
+
+    ctrl.record(Millis::new(u64::MAX - 10), drops(50, 100));
+    ctrl.advance(Millis::new(u64::MAX));
+    assert_eq!(ctrl.next_due(), None);
+}
+
+#[test]
+fn recovery_requires_all_available_metrics_and_restores_hidden_surfaces() {
+    let mut h = adaptive_harness(true, false);
+    h.send(
+        0,
+        vec![layout_with(
+            1,
+            quality_auto_settings(AdmissionProfile::Standard),
+            vec![slot(1), slot(2)],
+            Some(1),
+        )],
+    );
+    bring_all_live(&mut h, 2_000);
+    h.advance_to(5_000);
+
+    feed_windows(&mut h, 3, queue(40_000, 16_667), &|_| Reply::Live);
+    feed_windows(&mut h, 6, queue(40_000, 16_667), &|_| Reply::Live);
+    assert_eq!(h.state().adaptive.step, AdaptiveStep::ReduceHidden);
+
+    feed_windows(&mut h, 14, both(0, 100, 20_000, 16_667), &|_| Reply::Live);
+    assert_eq!(h.state().adaptive.step, AdaptiveStep::ReduceHidden);
+
+    let before_recover = h.log.len();
+    feed_windows(&mut h, 12, queue(10_000, 16_667), &|_| Reply::Live);
+    assert_eq!(h.state().adaptive.step, AdaptiveStep::DeferAndSpace);
+
+    let v2 = h.view(2);
+    let recovered_fx: Vec<Effect> = h.log[before_recover..].iter().map(|(_, fx)| *fx).collect();
+    assert!(recovered_fx.iter().any(|fx| matches!(
+        fx,
+        Effect::SetDecodeBudget(t, SkipFrame::NonRef) if t.session == v2.session
+    )));
+    assert!(recovered_fx.iter().any(|fx| matches!(
+        fx,
+        Effect::SetTextureSize(t, None) if t.session == v2.session
+    )));
+}
+
+#[test]
+fn manual_hd_during_gradual_restoration_overrides_immediately() {
+    let mut h = adaptive_harness(false, false);
+    let slots = vec![slot(1), slot(2), slot(3), slot(4)];
+    h.send(
+        0,
+        vec![layout_with(
+            1,
+            quality_auto_settings(AdmissionProfile::Standard),
+            slots.clone(),
+            None,
+        )],
+    );
+    bring_all_live(&mut h, 2_000);
+    h.advance_to(5_000);
+
+    feed_windows(&mut h, 3, drops(10, 100), &|_| Reply::Live);
+    feed_windows(&mut h, 6, drops(10, 100), &|_| Reply::Live);
+    feed_windows(&mut h, 6, drops(10, 100), &|_| Reply::Live);
+    assert_eq!(h.state().adaptive.step, AdaptiveStep::PreferSubStream);
+
+    feed_windows(&mut h, 12, drops(0, 100), &|_| Reply::Live);
+    assert_eq!(h.state().adaptive.step, AdaptiveStep::ReduceHidden);
+    assert_eq!(h.view(1).stream, StreamKind::Main);
+    assert_eq!(h.view(2).stream, StreamKind::Sub);
+    assert_eq!(h.view(3).stream, StreamKind::Sub);
+    assert_eq!(h.view(4).stream, StreamKind::Sub);
+
+    let mut manual = quality_auto_settings(AdmissionProfile::Standard);
+    manual.manual_stream = Some(StreamKind::Main);
+    let mut fx = h.send(h.now + 100, vec![layout_with(2, manual, slots, None)]);
+    assert_eq!(closes(&fx).len(), 3);
+    drain_pending(&mut h, &mut fx, &|_| Reply::Live);
+    h.pump(h.now + 1_000, |_| Reply::Live);
+    for id in 1..=4 {
+        assert_eq!(h.view(id).stream, StreamKind::Main);
+    }
+}

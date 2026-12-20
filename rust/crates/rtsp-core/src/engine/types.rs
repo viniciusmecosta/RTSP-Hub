@@ -1,3 +1,4 @@
+use crate::adaptive::{AdaptiveReason, AdaptiveSample, AdaptiveState, AdaptiveStep};
 use crate::clock::Millis;
 use crate::ids::{Generation, SessionId};
 use crate::policy::{
@@ -25,6 +26,7 @@ pub struct EngineConfig {
     pub live_tuning: bool,
     pub sized_textures: bool,
     pub open_cap: bool,
+    pub adaptive: bool,
     pub jitter_seed: u64,
 }
 
@@ -39,6 +41,7 @@ impl EngineConfig {
             live_tuning: false,
             sized_textures: false,
             open_cap: false,
+            adaptive: false,
             jitter_seed: 0,
         }
     }
@@ -113,6 +116,12 @@ pub struct Sample {
     pub buffered_seconds: Option<f64>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct MetricsSample {
+    pub session: Option<(SessionId, Generation)>,
+    pub sample: AdaptiveSample,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum EffectError {
     MissingSecret,
@@ -134,6 +143,8 @@ pub enum Input {
     Opened(Target),
     FirstFrame(Target, FrameInfo),
     Sample(Target, Sample),
+    Metrics(MetricsSample),
+    SetAdaptive { enabled: bool },
     Failure(Target, FailureKind),
     EffectResult(Target, EffectOutcome),
     Closed(Target),
@@ -180,6 +191,7 @@ pub struct EngineState {
     pub sessions: Vec<SessionView>,
     pub pending_opens: u32,
     pub recovery: bool,
+    pub adaptive: AdaptiveState,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -203,4 +215,6 @@ pub struct EngineStats {
     pub opens: u64,
     pub closes: u64,
     pub ignored_events: u64,
+    pub adaptive_step: AdaptiveStep,
+    pub adaptive_reason: AdaptiveReason,
 }

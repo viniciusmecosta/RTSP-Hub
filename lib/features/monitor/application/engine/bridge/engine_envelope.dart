@@ -99,11 +99,90 @@ enum EngineEffectOutcome implements _WireEnum {
 
 enum EngineSkipFrame implements _WireEnum {
   nonRef('nonref'),
+  nonKey('nonkey'),
   normal('default');
 
   const EngineSkipFrame(this.wire);
   @override
   final String wire;
+}
+
+enum EngineAdaptiveStep implements _WireEnum {
+  none('none'),
+  deferAndSpace('defer_and_space'),
+  reduceHidden('reduce_hidden'),
+  preferSubStream('prefer_sub_stream'),
+  suggestSmallerPage('suggest_smaller_page');
+
+  const EngineAdaptiveStep(this.wire);
+  @override
+  final String wire;
+}
+
+enum EngineAdaptiveReason implements _WireEnum {
+  none('none'),
+  frameDrops('frame_drops'),
+  renderQueue('render_queue'),
+  frameDropsAndRenderQueue('frame_drops_and_render_queue');
+
+  const EngineAdaptiveReason(this.wire);
+  @override
+  final String wire;
+}
+
+final class EngineAdaptiveState {
+  const EngineAdaptiveState({
+    this.enabled = false,
+    this.step = EngineAdaptiveStep.none,
+    this.reason = EngineAdaptiveReason.none,
+    this.suggestedPageSize,
+  });
+
+  static const EngineAdaptiveState disabled = EngineAdaptiveState();
+
+  factory EngineAdaptiveState._read(_Reader reader) {
+    final state = EngineAdaptiveState(
+      enabled: reader.flag('enabled'),
+      step: reader.choice('step', EngineAdaptiveStep.values),
+      reason: reader.choice('reason', EngineAdaptiveReason.values),
+      suggestedPageSize: reader.optionalInteger(
+        'suggested_page_size',
+        1,
+        EngineLimits.maxSlots,
+      ),
+    );
+    reader.finish();
+    return state;
+  }
+
+  final bool enabled;
+  final EngineAdaptiveStep step;
+  final EngineAdaptiveReason reason;
+  final int? suggestedPageSize;
+
+  bool get isDefault =>
+      !enabled &&
+      step == EngineAdaptiveStep.none &&
+      reason == EngineAdaptiveReason.none &&
+      suggestedPageSize == null;
+
+  Map<String, Object?> toJson() => {
+    'enabled': enabled,
+    'step': step.wire,
+    'reason': reason.wire,
+    'suggested_page_size': suggestedPageSize,
+  };
+
+  @override
+  bool operator ==(Object other) =>
+      other is EngineAdaptiveState &&
+      other.enabled == enabled &&
+      other.step == step &&
+      other.reason == reason &&
+      other.suggestedPageSize == suggestedPageSize;
+
+  @override
+  int get hashCode => Object.hash(enabled, step, reason, suggestedPageSize);
 }
 
 enum EngineSessionStatus implements _WireEnum {
@@ -155,6 +234,7 @@ final class EngineConfig {
     this.liveTuning = false,
     this.sizedTextures = false,
     this.openCap = false,
+    this.adaptive = false,
     this.jitterSeed = const EngineId._('0'),
   });
 
@@ -170,6 +250,7 @@ final class EngineConfig {
       liveTuning: reader.flag('live_tuning'),
       sizedTextures: reader.flag('sized_textures'),
       openCap: reader.flag('open_cap'),
+      adaptive: reader.optionalFlagIfPresent('adaptive') ?? false,
       jitterSeed: reader.id('jitter_seed'),
     );
     reader.finish();
@@ -187,6 +268,7 @@ final class EngineConfig {
   final bool liveTuning;
   final bool sizedTextures;
   final bool openCap;
+  final bool adaptive;
   final EngineId jitterSeed;
 
   Map<String, Object?> toJson() => {
@@ -199,6 +281,7 @@ final class EngineConfig {
     'live_tuning': liveTuning,
     'sized_textures': sizedTextures,
     'open_cap': openCap,
+    if (adaptive) 'adaptive': true,
     'jitter_seed': jitterSeed.decimal,
   };
 
@@ -338,6 +421,8 @@ sealed class EngineEvent {
       'opened' => OpenedEvent(EngineTarget._read(reader)),
       'first_frame' => FirstFrameEvent._read(reader),
       'sample' => SampleEvent._read(reader),
+      'metrics' => MetricsEvent._read(reader),
+      'set_adaptive' => SetAdaptiveEvent(enabled: reader.flag('enabled')),
       'failure' => FailureEvent(
         EngineTarget._read(reader),
         reader.choice('kind', EngineFailureKind.values),
@@ -545,6 +630,91 @@ final class SampleEvent extends EngineEvent {
     'end_of_stream': endOfStream,
     'buffered_ms': bufferedMs,
   };
+}
+
+final class MetricsEvent extends EngineEvent {
+  const MetricsEvent({
+    this.session,
+    this.generation,
+    this.droppedFrames,
+    this.totalFrames,
+    this.intentionalDrops = false,
+    this.renderQueueP95Us,
+    this.frameIntervalUs,
+    this.networkIssue = false,
+  });
+
+  factory MetricsEvent._read(_Reader reader) {
+    final session = reader.optionalId('session_id', nonZero: true);
+    final generation = reader.optionalId('generation');
+    if ((session == null) != (generation == null)) {
+      throw const EngineFormatException(
+        EngineStatus.format,
+        'event.session_id',
+      );
+    }
+    return MetricsEvent(
+      session: session,
+      generation: generation,
+      droppedFrames: reader.optionalInteger(
+        'dropped_frames',
+        0,
+        EngineLimits.maxCount,
+      ),
+      totalFrames: reader.optionalInteger(
+        'total_frames',
+        0,
+        EngineLimits.maxCount,
+      ),
+      intentionalDrops: reader.flag('intentional_drops'),
+      renderQueueP95Us: reader.optionalInteger('render_queue_p95_us', 0),
+      frameIntervalUs: reader.optionalInteger('frame_interval_us', 0),
+      networkIssue: reader.flag('network_issue'),
+    );
+  }
+
+  final EngineId? session;
+  final EngineId? generation;
+  final int? droppedFrames;
+  final int? totalFrames;
+  final bool intentionalDrops;
+  final int? renderQueueP95Us;
+  final int? frameIntervalUs;
+  final bool networkIssue;
+
+  @override
+  bool get isDroppable => true;
+
+  @override
+  Object? get coalesceKey => session == null ? (MetricsEvent, null) : null;
+
+  @override
+  Map<String, Object?> toJson() => {
+    'type': 'metrics',
+    'session_id': session?.decimal,
+    'generation': generation?.decimal,
+    'dropped_frames': droppedFrames,
+    'total_frames': totalFrames,
+    'intentional_drops': intentionalDrops,
+    'render_queue_p95_us': renderQueueP95Us,
+    'frame_interval_us': frameIntervalUs,
+    'network_issue': networkIssue,
+  };
+}
+
+final class SetAdaptiveEvent extends EngineEvent {
+  const SetAdaptiveEvent({required this.enabled});
+
+  final bool enabled;
+
+  @override
+  bool get isControl => true;
+
+  @override
+  Object? get coalesceKey => SetAdaptiveEvent;
+
+  @override
+  Map<String, Object?> toJson() => {'type': 'set_adaptive', 'enabled': enabled};
 }
 
 final class FailureEvent extends EngineEvent {
@@ -894,26 +1064,43 @@ final class PublishStateEffect extends EngineEffect {
     required this.pendingOpens,
     required this.sessions,
     this.recovery = false,
+    this.adaptive = EngineAdaptiveState.disabled,
   });
 
-  factory PublishStateEffect._read(_Reader reader) => PublishStateEffect(
-    pendingOpens: reader.integer('pending_opens', 0, EngineLimits.maxCount),
-    recovery: reader.flag('recovery'),
-    sessions: [
+  factory PublishStateEffect._read(_Reader reader) {
+    final pendingOpens = reader.integer(
+      'pending_opens',
+      0,
+      EngineLimits.maxCount,
+    );
+    final recovery = reader.flag('recovery');
+    final adaptiveReader = reader.optionalObjectIfPresent('adaptive');
+    final adaptive = adaptiveReader == null
+        ? EngineAdaptiveState.disabled
+        : EngineAdaptiveState._read(adaptiveReader);
+    final sessions = [
       for (final view in reader.objects('sessions', EngineLimits.maxSessions))
         EngineSessionView._read(view),
-    ],
-  );
+    ];
+    return PublishStateEffect(
+      pendingOpens: pendingOpens,
+      recovery: recovery,
+      adaptive: adaptive,
+      sessions: sessions,
+    );
+  }
 
   final int pendingOpens;
   final List<EngineSessionView> sessions;
   final bool recovery;
+  final EngineAdaptiveState adaptive;
 
   @override
   Map<String, Object?> toJson() => {
     'type': 'publish_state',
     'pending_opens': pendingOpens,
     'recovery': recovery,
+    if (!adaptive.isDefault) 'adaptive': adaptive.toJson(),
     'sessions': [for (final view in sessions) view.toJson()],
   };
 }
@@ -1084,9 +1271,12 @@ final class _Reader {
     return id;
   }
 
-  EngineId? optionalId(String key) {
-    if (_take(key) == null) return null;
-    return id(key);
+  EngineId? optionalId(String key, {bool nonZero = false}) {
+    final value = _take(key);
+    if (value == null) return null;
+    final parsed = value is String ? EngineId.tryParse(value) : null;
+    if (parsed == null || (nonZero && parsed.isZero)) throw _error(key);
+    return parsed;
   }
 
   int integer(String key, int min, [int max = _safe]) {
@@ -1103,6 +1293,14 @@ final class _Reader {
 
   bool flag(String key) {
     final value = _take(key);
+    if (value is! bool) throw _error(key);
+    return value;
+  }
+
+  bool? optionalFlagIfPresent(String key) {
+    if (!json.containsKey(key)) return null;
+    _seen.add(key);
+    final value = json[key];
     if (value is! bool) throw _error(key);
     return value;
   }
@@ -1129,6 +1327,14 @@ final class _Reader {
   _Reader? optionalObject(String key) {
     if (_take(key) == null) return null;
     return object(key);
+  }
+
+  _Reader? optionalObjectIfPresent(String key) {
+    if (!json.containsKey(key)) return null;
+    _seen.add(key);
+    final value = json[key];
+    if (value is! Map<String, Object?>) throw _error(key);
+    return _Reader(value, '$_path.$key');
   }
 
   List<_Reader> objects(String key, int maxLength, {int minLength = 0}) {

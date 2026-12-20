@@ -156,6 +156,16 @@ impl<'a> Reader<'a> {
         }
     }
 
+    pub(crate) fn optional_non_zero_id(&mut self, key: &str) -> Wire<Option<u64>> {
+        match self.take(key)? {
+            Json::Null => Ok(None),
+            value => match decimal(value)? {
+                0 => Err(WireError::Format),
+                id => Ok(Some(id)),
+            },
+        }
+    }
+
     pub(crate) fn optional_id(&mut self, key: &str) -> Wire<Option<u64>> {
         match self.take(key)? {
             Json::Null => Ok(None),
@@ -177,6 +187,17 @@ impl<'a> Reader<'a> {
     pub(crate) fn flag(&mut self, key: &str) -> Wire<bool> {
         match self.take(key)? {
             Json::Bool(value) => Ok(*value),
+            _ => Err(WireError::Format),
+        }
+    }
+
+    pub(crate) fn optional_flag_if_present(&mut self, key: &str) -> Wire<Option<bool>> {
+        let Some(value) = self.fields.get(key) else {
+            return Ok(None);
+        };
+        self.seen += 1;
+        match value {
+            Json::Bool(flag) => Ok(Some(*flag)),
             _ => Err(WireError::Format),
         }
     }
@@ -206,6 +227,15 @@ impl<'a> Reader<'a> {
             Json::Null => Ok(None),
             value => Reader::root(value).map(Some),
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn optional_object_if_present(&mut self, key: &str) -> Wire<Option<Reader<'a>>> {
+        let Some(value) = self.fields.get(key) else {
+            return Ok(None);
+        };
+        self.seen += 1;
+        Reader::root(value).map(Some)
     }
 
     pub(crate) fn objects(&mut self, key: &str, max: usize, min: usize) -> Wire<Vec<Reader<'a>>> {

@@ -48,6 +48,7 @@ pub(crate) fn aging_limit(spacing: Millis, visible_sources: usize) -> Millis {
 pub(crate) struct Admissions {
     coordinator: ConnectionCoordinator,
     profile: AdmissionProfile,
+    spaced: bool,
     last_dispatch: Option<Millis>,
     waiting: Option<TicketId>,
 }
@@ -57,19 +58,21 @@ impl Admissions {
         Self {
             coordinator: ConnectionCoordinator::new(CoordinatorConfig::for_profile(profile)),
             profile,
+            spaced: false,
             last_dispatch: None,
             waiting: None,
         }
     }
 
-    pub fn configure(&mut self, now: Millis, profile: AdmissionProfile) {
-        if self.profile == profile {
+    pub fn configure_adaptive(&mut self, now: Millis, profile: AdmissionProfile, spaced: bool) {
+        if self.profile == profile && self.spaced == spaced {
             return;
         }
         self.withdraw(now);
         self.profile = profile;
+        self.spaced = spaced;
         self.coordinator
-            .configure(now, CoordinatorConfig::for_profile(profile));
+            .configure(now, coordinator_config(profile, spaced));
     }
 
     pub fn admit(&mut self, now: Millis) -> Option<TicketId> {
@@ -130,7 +133,7 @@ impl Admissions {
     }
 
     pub fn spacing(&self) -> Millis {
-        CoordinatorConfig::for_profile(self.profile).spacing()
+        coordinator_config(self.profile, self.spaced).spacing()
     }
 
     fn ready_at(&self) -> Option<Millis> {
@@ -155,6 +158,19 @@ impl JitterSource {
         mixed ^= mixed >> 31;
         Jitter::from_permille((mixed % 1001) as i32)
     }
+}
+
+fn coordinator_config(profile: AdmissionProfile, spaced: bool) -> CoordinatorConfig {
+    let base = CoordinatorConfig::for_profile(profile);
+    if !spaced {
+        return base;
+    }
+    CoordinatorConfig::new(
+        1,
+        Millis::new(base.spacing().get().saturating_mul(2)),
+        base.preparation_timeout(),
+    )
+    .unwrap_or(base)
 }
 
 pub(crate) fn earliest(current: Option<Millis>, candidate: Option<Millis>) -> Option<Millis> {

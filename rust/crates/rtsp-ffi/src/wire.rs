@@ -1,9 +1,10 @@
 use std::fmt;
 
 use rtsp_core::{
-    AdmissionProfile, Batch, DefaultStreamMode, ENGINE_VERSION, Effect, EffectError, EffectOutcome,
-    EngineConfig, EngineState, FailureCause, FailureKind, FrameInfo, Generation, HealthSignals,
-    Input, Layout, LayoutSettings, MAX_EVENTS, MAX_SLOTS, Millis, OpId, ResourceMode, Sample,
+    AdaptiveReason, AdaptiveSample, AdaptiveState, AdaptiveStep, AdmissionProfile, Batch,
+    DefaultStreamMode, ENGINE_VERSION, Effect, EffectError, EffectOutcome, EngineConfig,
+    EngineState, FailureCause, FailureKind, FrameInfo, Generation, HealthSignals, Input, Layout,
+    LayoutSettings, MAX_EVENTS, MAX_SLOTS, MetricsSample, Millis, OpId, ResourceMode, Sample,
     SessionId, SessionStatus, SessionView, SkipFrame, SlotSpec, SourceId, StepOutput, StreamKind,
     Target,
 };
@@ -65,9 +66,28 @@ pub(crate) const OUTCOMES: [(&str, EffectOutcome); 4] = [
     ("rejected", EffectOutcome::Failed(EffectError::Rejected)),
 ];
 
-pub(crate) const SKIP_FRAMES: [(&str, SkipFrame); 2] = [
+pub(crate) const SKIP_FRAMES: [(&str, SkipFrame); 3] = [
     ("nonref", SkipFrame::NonRef),
+    ("nonkey", SkipFrame::NonKey),
     ("default", SkipFrame::Default),
+];
+
+pub(crate) const ADAPTIVE_STEPS: [(&str, AdaptiveStep); 5] = [
+    ("none", AdaptiveStep::None),
+    ("defer_and_space", AdaptiveStep::DeferAndSpace),
+    ("reduce_hidden", AdaptiveStep::ReduceHidden),
+    ("prefer_sub_stream", AdaptiveStep::PreferSubStream),
+    ("suggest_smaller_page", AdaptiveStep::SuggestSmallerPage),
+];
+
+pub(crate) const ADAPTIVE_REASONS: [(&str, AdaptiveReason); 4] = [
+    ("none", AdaptiveReason::None),
+    ("frame_drops", AdaptiveReason::FrameDrops),
+    ("render_queue", AdaptiveReason::RenderQueue),
+    (
+        "frame_drops_and_render_queue",
+        AdaptiveReason::FrameDropsAndRenderQueue,
+    ),
 ];
 
 pub(crate) const STATUSES: [(&str, SessionStatus); 6] = [
@@ -164,6 +184,9 @@ pub(crate) fn decode_config(bytes: &[u8]) -> Wire<EngineConfig> {
         live_tuning: reader.flag("live_tuning")?,
         sized_textures: reader.flag("sized_textures")?,
         open_cap: reader.flag("open_cap")?,
+        adaptive: reader
+            .optional_flag_if_present("adaptive")?
+            .unwrap_or(false),
         jitter_seed: reader.id("jitter_seed")?,
     };
     reader.finish()?;
@@ -229,6 +252,10 @@ fn decode_event(mut reader: Reader<'_>) -> Wire<Input> {
             )
         }
         "sample" => decode_sample(&mut reader)?,
+        "metrics" => decode_metrics(&mut reader)?,
+        "set_adaptive" => Input::SetAdaptive {
+            enabled: reader.flag("enabled")?,
+        },
         "failure" => {
             let target = decode_target(&mut reader)?;
             Input::Failure(target, reader.choice("kind", &FAILURE_KINDS)?)
@@ -310,6 +337,44 @@ fn decode_sample(reader: &mut Reader<'_>) -> Wire<Input> {
     ))
 }
 
+fn decode_metrics(reader: &mut Reader<'_>) -> Wire<Input> {
+    let session_id = reader.optional_non_zero_id("session_id")?;
+    let generation = reader.optional_id("generation")?;
+    let session = match (session_id, generation) {
+        (Some(id), Some(gen_id)) => {
+            let session = SessionId::new(id).map_err(|_| WireError::Format)?;
+            Some((session, Generation::new(gen_id)))
+        }
+        (None, None) => None,
+        _ => return Err(WireError::Format),
+    };
+    let dropped_frames = reader
+        .optional_integer("dropped_frames", 0, i64::from(u32::MAX))?
+        .map(|value| value.unsigned_abs() as u32);
+    let total_frames = reader
+        .optional_integer("total_frames", 0, i64::from(u32::MAX))?
+        .map(|value| value.unsigned_abs() as u32);
+    let intentional_drops = reader.flag("intentional_drops")?;
+    let render_queue_p95_us = reader
+        .optional_integer("render_queue_p95_us", 0, MAX_SAFE_INTEGER)?
+        .map(i64::unsigned_abs);
+    let frame_interval_us = reader
+        .optional_integer("frame_interval_us", 0, MAX_SAFE_INTEGER)?
+        .map(i64::unsigned_abs);
+    let network_issue = reader.flag("network_issue")?;
+    Ok(Input::Metrics(MetricsSample {
+        session,
+        sample: AdaptiveSample {
+            dropped_frames,
+            total_frames,
+            intentional_drops,
+            render_queue_p95_us,
+            frame_interval_us,
+            network_issue,
+        },
+    }))
+}
+
 fn exact(value: i64) -> f64 {
     value as f64
 }
@@ -374,6 +439,14 @@ struct SessionDto {
 }
 
 #[derive(serde::Serialize)]
+struct AdaptiveDto {
+    enabled: bool,
+    step: &'static str,
+    reason: &'static str,
+    suggested_page_size: Option<u32>,
+}
+
+#[derive(serde::Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 enum EffectDto {
     Open {
@@ -406,6 +479,8 @@ enum EffectDto {
     PublishState {
         pending_opens: u32,
         recovery: bool,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        adaptive: Option<AdaptiveDto>,
         sessions: Vec<SessionDto>,
     },
 }
@@ -491,6 +566,23 @@ fn session_dto(view: &SessionView) -> Wire<SessionDto> {
     })
 }
 
+fn adaptive_dto(adaptive: AdaptiveState) -> Wire<Option<AdaptiveDto>> {
+    if adaptive.is_default() {
+        return Ok(None);
+    }
+    if let Some(size) = adaptive.suggested_page_size
+        && (size == 0 || usize::try_from(size).is_err() || size as usize > MAX_SLOTS)
+    {
+        return Err(WireError::Limit);
+    }
+    Ok(Some(AdaptiveDto {
+        enabled: adaptive.enabled,
+        step: wire_of(&ADAPTIVE_STEPS, adaptive.step)?,
+        reason: wire_of(&ADAPTIVE_REASONS, adaptive.reason)?,
+        suggested_page_size: adaptive.suggested_page_size,
+    }))
+}
+
 fn state_dto(state: &EngineState) -> Wire<EffectDto> {
     if state.sessions.len() > MAX_SESSIONS {
         return Err(WireError::Limit);
@@ -498,6 +590,7 @@ fn state_dto(state: &EngineState) -> Wire<EffectDto> {
     Ok(EffectDto::PublishState {
         pending_opens: state.pending_opens,
         recovery: state.recovery,
+        adaptive: adaptive_dto(state.adaptive)?,
         sessions: state
             .sessions
             .iter()

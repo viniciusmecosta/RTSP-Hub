@@ -2,8 +2,9 @@ use std::cell::RefCell;
 use std::sync::{Mutex, MutexGuard};
 
 use rtsp_core::{
-    Effect, EngineState, FailureCause, Generation, Millis, OpId, OpenCommand, OpenOptions,
-    RenderSize, SessionId, SessionStatus, SessionView, SourceId, StepOutput, StreamKind, Target,
+    AdaptiveReason, AdaptiveState, AdaptiveStep, Effect, EngineState, FailureCause, Generation,
+    Millis, OpId, OpenCommand, OpenOptions, RenderSize, SessionId, SessionStatus, SessionView,
+    SourceId, StepOutput, StreamKind, Target,
 };
 use serde_json::{Value, json};
 
@@ -11,8 +12,8 @@ use super::*;
 use crate::json::{Json, MAX_SAFE_INTEGER, Reader, Wire};
 use crate::registry::MAX_ENGINES;
 use crate::wire::{
-    CAUSES, MAX_DIMENSION, MAX_EFFECTS, MAX_SESSIONS, SKIP_FRAMES, STATUSES, STREAMS,
-    decode_config, encode_output,
+    ADAPTIVE_REASONS, ADAPTIVE_STEPS, CAUSES, MAX_DIMENSION, MAX_EFFECTS, MAX_SESSIONS,
+    SKIP_FRAMES, STATUSES, STREAMS, decode_config, encode_output,
 };
 
 type Hook = Box<dyn FnOnce()>;
@@ -337,6 +338,24 @@ fn decode_effect(mut reader: Reader<'_>) -> Wire<Decoded> {
         "publish_state" => {
             let pending_opens = count(reader.integer("pending_opens", 0, i64::from(u32::MAX))?);
             let recovery = reader.flag("recovery")?;
+            let adaptive = match reader.optional_object_if_present("adaptive")? {
+                None => AdaptiveState::disabled(),
+                Some(mut item) => {
+                    let enabled = item.flag("enabled")?;
+                    let step = item.choice("step", &ADAPTIVE_STEPS)?;
+                    let reason = item.choice("reason", &ADAPTIVE_REASONS)?;
+                    let suggested_page_size = item
+                        .optional_integer("suggested_page_size", 1, MAX_SESSIONS as i64)?
+                        .map(count);
+                    item.finish()?;
+                    AdaptiveState {
+                        enabled,
+                        step,
+                        reason,
+                        suggested_page_size,
+                    }
+                }
+            };
             let sessions = reader
                 .objects("sessions", MAX_SESSIONS, 0)?
                 .into_iter()
@@ -346,6 +365,7 @@ fn decode_effect(mut reader: Reader<'_>) -> Wire<Decoded> {
                 sessions,
                 pending_opens,
                 recovery,
+                adaptive,
             })
         }
         _ => return Err(WireError::Format),
@@ -431,9 +451,116 @@ fn config_carries_the_open_cap_flag() {
     let mut config: Value = serde_json::from_slice(&config_bytes(1)).expect("config");
     let disabled = decode_config(&serde_json::to_vec(&config).expect("config")).expect("valid");
     assert!(!disabled.open_cap);
+    assert!(!disabled.adaptive);
     config["open_cap"] = json!(true);
+    config["adaptive"] = json!(true);
     let enabled = decode_config(&serde_json::to_vec(&config).expect("config")).expect("valid");
     assert!(enabled.open_cap);
+    assert!(enabled.adaptive);
+    config["adaptive"] = json!(false);
+    let explicit_false =
+        decode_config(&serde_json::to_vec(&config).expect("config")).expect("valid");
+    assert!(!explicit_false.adaptive);
+}
+
+#[test]
+fn adaptive_events_round_trip_through_the_abi() {
+    let _serial = serial();
+    let mut cfg: Value = serde_json::from_slice(&config_bytes(1)).expect("config");
+    cfg["adaptive"] = json!(true);
+    let (status, id) = create_raw(&serde_json::to_vec(&cfg).expect("config"));
+    assert_eq!(status, 0);
+
+    let open_batch = batch(
+        1,
+        1,
+        0,
+        vec![json!({
+            "type": "replace_layout",
+            "page_revision": "1",
+            "settings": {
+                "profile": "standard",
+                "resource_mode": "quality",
+                "default_stream_mode": "auto",
+                "simple_mode": false,
+                "desktop": true,
+                "manual_stream": null,
+                "buffer_ms": 400,
+            },
+            "focus": null,
+            "slots": [
+                {"source": "1", "visible": true, "has_sub_stream": true, "revision": "1"},
+            ],
+        })],
+    );
+    let (_, first_out) = decode_output(&step(id, &open_batch)).expect("decode");
+    let open = match first_out.effects.first().expect("open") {
+        Effect::Open(cmd) => *cmd,
+        other => panic!("expected open, got {other:?}"),
+    };
+    let live_batch = batch(
+        1,
+        2,
+        100,
+        vec![
+            json!({
+                "type": "opened",
+                "session_id": open.target.session.get().to_string(),
+                "generation": open.target.generation.get().to_string(),
+                "op_id": open.target.op.get().to_string(),
+            }),
+            json!({
+                "type": "first_frame",
+                "session_id": open.target.session.get().to_string(),
+                "generation": open.target.generation.get().to_string(),
+                "op_id": open.target.op.get().to_string(),
+                "width": 1920,
+                "height": 1080,
+                "rect_width": 640,
+                "rect_height": 360,
+            }),
+        ],
+    );
+    step(id, &live_batch);
+
+    let mut seq = 3u64;
+    for at in [10_000u64, 15_000, 20_000] {
+        let m = batch(
+            1,
+            seq,
+            at,
+            vec![json!({
+                "type": "metrics",
+                "session_id": null,
+                "generation": null,
+                "dropped_frames": 10,
+                "total_frames": 100,
+                "intentional_drops": false,
+                "render_queue_p95_us": null,
+                "frame_interval_us": null,
+                "network_issue": false,
+            })],
+        );
+        seq += 1;
+        let (_, out) = decode_output(&step(id, &m)).expect("decode");
+        if at == 20_000 {
+            let state = out.state.expect("published adaptive step");
+            assert!(state.adaptive.enabled);
+            assert_eq!(state.adaptive.step, AdaptiveStep::DeferAndSpace);
+            assert_eq!(state.adaptive.reason, AdaptiveReason::FrameDrops);
+        }
+    }
+
+    let disable = batch(
+        1,
+        seq,
+        21_000,
+        vec![json!({"type": "set_adaptive", "enabled": false})],
+    );
+    let (_, disabled_out) = decode_output(&step(id, &disable)).expect("decode");
+    let state = disabled_out.state.expect("published disable");
+    assert_eq!(state.adaptive, AdaptiveState::disabled());
+    assert_eq!(destroy(id), 0);
 }
 
 #[test]
@@ -551,6 +678,7 @@ fn encoder_follows_core_types_for_open_deadline_and_close_timeout() {
             }],
             pending_opens: 0,
             recovery: true,
+            adaptive: AdaptiveState::disabled(),
         }),
         next_due: Some(Millis::new(u64::MAX)),
     };
@@ -615,10 +743,27 @@ fn encoder_rejects_outputs_beyond_the_contract() {
             sessions: vec![view; MAX_SESSIONS + 1],
             pending_opens: 0,
             recovery: false,
+            adaptive: AdaptiveState::disabled(),
         }),
         next_due: None,
     };
     assert_eq!(encode_output(1, &crowded), Err(WireError::Limit));
+    let invalid_page = StepOutput {
+        effects: Vec::new(),
+        state: Some(EngineState {
+            sessions: Vec::new(),
+            pending_opens: 0,
+            recovery: false,
+            adaptive: AdaptiveState {
+                enabled: true,
+                step: AdaptiveStep::SuggestSmallerPage,
+                reason: AdaptiveReason::FrameDrops,
+                suggested_page_size: Some(0),
+            },
+        }),
+        next_due: None,
+    };
+    assert_eq!(encode_output(1, &invalid_page), Err(WireError::Limit));
 }
 
 #[test]
