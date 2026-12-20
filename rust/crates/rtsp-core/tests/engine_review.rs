@@ -181,7 +181,8 @@ fn stranded_closes_beyond_the_limit_enter_recovery_without_reopening() {
     let mut effects = h.send(h.now + 1_000, vec![layout(revision + 1, &[9_999], None)]);
     effects.extend(h.advance_to(h.now + 60_000));
     assert!(opens(&effects).is_empty(), "{effects:?}");
-    assert!(h.engine.stats().sessions <= MAX_STUCK + 1);
+    let closing_window = DEFAULT_CLOSE_TIMEOUT.get().div_ceil(180) as usize;
+    assert!(h.engine.stats().sessions <= MAX_STUCK + closing_window + 2);
 }
 
 #[test]
@@ -240,4 +241,114 @@ fn focus_still_leads_among_aged_requests() {
         opens(&fx).iter().map(|o| o.source).collect::<Vec<_>>(),
         vec![source(4)]
     );
+}
+
+fn strand_until_recovery(h: &mut Harness) -> u64 {
+    let mut revision = 0;
+    let mut source_id = 0;
+    while !h.engine.stats().recovery {
+        revision += 1;
+        source_id += 1;
+        let at = h.now + 180;
+        let effects = h.send(at, vec![layout(revision, &[source_id], None)]);
+        for open in opens(&effects) {
+            h.now(vec![
+                Input::Opened(open.target),
+                Input::FirstFrame(open.target, frame()),
+            ]);
+        }
+        assert!(revision < 1_000);
+    }
+    revision
+}
+
+fn unconfirmed_closes(h: &Harness) -> Vec<Target> {
+    h.log
+        .iter()
+        .filter_map(|(_, effect)| match effect {
+            Effect::Close(target) => Some(*target),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn recheck_recovery_never_exits_after_all_closed() {
+    let mut h = Harness::standard();
+    let revision = strand_until_recovery(&mut h);
+    for chunk in unconfirmed_closes(&h).chunks(32) {
+        h.now(chunk.iter().copied().map(Input::Closed).collect());
+    }
+    let st = h.engine.stats();
+    assert_eq!(st.stuck, 0);
+    assert!(!h.state().recovery);
+    let mut fx = h.send(h.now + 1_000, vec![layout(revision + 1, &[1, 2], None)]);
+    fx.extend(h.advance_to(h.now + 30_000));
+    assert!(
+        !h.engine.stats().recovery,
+        "recovery never clears; opens={}",
+        opens(&fx).len()
+    );
+    assert_eq!(opens(&fx).len(), 2);
+}
+
+#[test]
+fn recovery_keeps_admissions_frozen_until_stuck_drop_below_half() {
+    let mut h = Harness::standard();
+    strand_until_recovery(&mut h);
+    h.advance_to(h.now + 20_000);
+    let pending = unconfirmed_closes(&h);
+    let stuck = h.engine.stats().stuck;
+    let release = stuck - MAX_STUCK / 2;
+    for chunk in pending[..release].chunks(32) {
+        h.now(chunk.iter().copied().map(Input::Closed).collect());
+    }
+    assert_eq!(h.engine.stats().stuck, MAX_STUCK / 2);
+    assert!(h.engine.stats().recovery);
+    h.now(vec![Input::Closed(pending[release])]);
+    assert!(!h.engine.stats().recovery);
+}
+
+#[test]
+fn recheck_removed_owner_is_forgotten() {
+    let mut h = Harness::standard();
+    strand_until_recovery(&mut h);
+    h.advance_to(h.now + 20_000);
+    let tracked: Vec<_> = h.state().sessions.iter().map(|v| v.session).collect();
+    let pending = unconfirmed_closes(&h);
+    assert!(
+        pending.iter().all(|close| tracked.contains(&close.session)),
+        "session with unconfirmed Close was dropped from the table"
+    );
+    let ignored = h.engine.stats().ignored_events;
+    h.now(vec![Input::Closed(pending[pending.len() - 1])]);
+    assert_eq!(h.engine.stats().ignored_events, ignored);
+}
+
+#[test]
+fn swaps_without_closed_stay_bounded_and_keep_every_owner() {
+    let mut h = Harness::standard();
+    for i in 1..=300 {
+        let effects = h.send(i * 180, vec![layout(i, &[i], None)]);
+        for open in opens(&effects) {
+            h.now(vec![
+                Input::Opened(open.target),
+                Input::FirstFrame(open.target, frame()),
+            ]);
+        }
+    }
+    h.advance_to(h.now + 20_000);
+    let closing_window = DEFAULT_CLOSE_TIMEOUT.get().div_ceil(180) as usize;
+    let stats = h.engine.stats();
+    assert!(
+        stats.sessions <= MAX_STUCK + closing_window + 2,
+        "{stats:?}"
+    );
+    let tracked: Vec<_> = h.state().sessions.iter().map(|v| v.session).collect();
+    assert!(
+        unconfirmed_closes(&h)
+            .iter()
+            .all(|close| tracked.contains(&close.session))
+    );
+    assert_eq!(stats.opens as usize, unconfirmed_closes(&h).len());
 }

@@ -130,6 +130,7 @@ impl Engine {
             self.apply(event, &mut effects);
         }
         self.run_due(Pass::AfterEvents, &mut effects);
+        self.refresh_recovery();
         self.admit(&mut effects);
         discard_superseded(&mut effects);
         let state = self.publish();
@@ -908,11 +909,6 @@ impl Engine {
     }
 
     fn strand(&mut self, id: SessionId) {
-        if self.stuck() >= MAX_STUCK {
-            self.recovery = true;
-            self.remove(id);
-            return;
-        }
         let Some(session) = self.sessions.get_mut(&id) else {
             return;
         };
@@ -921,6 +917,15 @@ impl Engine {
         } = session.phase
         {
             session.phase = Phase::Stuck { retired, op, after };
+        }
+    }
+
+    fn refresh_recovery(&mut self) {
+        let stuck = self.stuck();
+        if stuck >= MAX_STUCK {
+            self.recovery = true;
+        } else if stuck < MAX_STUCK / 2 {
+            self.recovery = false;
         }
     }
 
