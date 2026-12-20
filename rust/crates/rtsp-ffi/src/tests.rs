@@ -521,9 +521,30 @@ fn adaptive_events_round_trip_through_the_abi() {
             }),
         ],
     );
-    step(id, &live_batch);
+    let (_, live_out) = decode_output(&step(id, &live_batch)).expect("decode");
+    let budget = live_out
+        .effects
+        .iter()
+        .find_map(|fx| match fx {
+            Effect::SetDecodeBudget(target, _) => Some(*target),
+            _ => None,
+        })
+        .expect("decode budget");
+    let ack_budget = batch(
+        1,
+        3,
+        100,
+        vec![json!({
+            "type": "effect_result",
+            "session_id": budget.session.get().to_string(),
+            "generation": budget.generation.get().to_string(),
+            "op_id": budget.op.get().to_string(),
+            "outcome": "applied",
+        })],
+    );
+    step(id, &ack_budget);
 
-    let mut seq = 3u64;
+    let mut seq = 4u64;
     for at in [10_000u64, 15_000, 20_000] {
         let m = batch(
             1,

@@ -93,16 +93,18 @@ impl DecodeBudget {
         self.applied
     }
 
-    pub const fn target_skip_frame(&self) -> SkipFrame {
-        self.target
-    }
-
     pub fn is_pending(&self) -> bool {
         self.in_flight.is_some() || self.waiting.is_some()
     }
 
     pub fn next_deadline(&self) -> Option<Millis> {
         self.in_flight.map(|flight| flight.deadline)
+    }
+
+    pub(crate) fn note_applied(&mut self, value: SkipFrame) {
+        if !self.disposed {
+            self.applied = Some(value);
+        }
     }
 
     pub fn set_background(&mut self, now: Millis, background: bool) -> Option<ApplyRequest> {
@@ -147,29 +149,6 @@ impl DecodeBudget {
             self.applied = Some(flight.target);
         }
         self.start_waiting(now)
-    }
-
-    pub fn defer_target(&mut self, target: SkipFrame) {
-        if self.disposed {
-            return;
-        }
-        self.target = target;
-        if self.in_flight.is_some() {
-            self.waiting = Some(target);
-        }
-    }
-
-    pub fn record_late_applied(&mut self, value: SkipFrame) {
-        if self.disposed {
-            return;
-        }
-        self.applied = Some(value);
-        if self.target == value
-            && self.waiting.is_none()
-            && self.in_flight.is_some_and(|flight| flight.target == value)
-        {
-            self.in_flight = None;
-        }
     }
 
     pub fn dispose(&mut self) {
