@@ -124,6 +124,14 @@ VideoOutput::VideoOutput(int64_t handle,
 VideoOutput::~VideoOutput() {
   callbacks_->owner = nullptr;
   callbacks_->diagnostics->Update([](auto& stats) { stats.destroying = true; });
+  int64_t texture_id = 0;
+  thread_pool_ref_
+      ->Post([&]() {
+        std::lock_guard<std::mutex> lock(callbacks_->textures_mutex);
+        texture_id = texture_id_;
+        texture_id_ = 0;
+      })
+      .wait();
   auto promise = std::promise<void>();
   auto release = [&]() {
     std::lock_guard<std::mutex> lock(callbacks_->textures_mutex);
@@ -139,9 +147,9 @@ VideoOutput::~VideoOutput() {
     surface_manager_.reset(nullptr);
     promise.set_value();
   };
-  if (texture_id_) {
+  if (texture_id) {
     registrar_->texture_registrar()->UnregisterTexture(
-        texture_id_, [&, texture_id = texture_id_]() {
+        texture_id, [&, texture_id]() {
           // Add one more task into the thread pool queue & exit the destructor
           // only when it gets executed. This will ensure that all the tasks
           // posted to the thread pool i.e. render or resize before this are
@@ -162,7 +170,6 @@ VideoOutput::~VideoOutput() {
   }
 
   promise.get_future().wait();
-  texture_id_ = 0;
 
   thread_pool_ref_->Post([render_context = render_context_,
                           callbacks = callbacks_]() {
@@ -259,6 +266,9 @@ void VideoOutput::SetSize(std::optional<int64_t> width,
 }
 
 void VideoOutput::CheckAndResize() {
+  if (!callbacks_->owner.load()) {
+    return;
+  }
   // Check if a new texture with different dimensions is needed.
   auto required = GetVideoSize();
   auto required_width = required.width, required_height = required.height;
