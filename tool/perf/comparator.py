@@ -8,6 +8,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from perf_schema import SCHEMA_VERSION, ensure_external_directory, normalize_sample, percentile
 
 COMPATIBILITY_KEYS = ('scenario', 'platform', 'machine', 'decoder', 'input_w', 'input_h', 'profile', 'fps_nominal')
+DELTA_COUNTER_FIELDS = ('drops_decode', 'drops_render')
 COUNTER_FIELDS = ('drops_decode', 'drops_render', 'reconnects')
 PROCESS_FIELDS = ('cpu_pct', 'rss_mib', 'threads')
 SESSION_FIELDS = ('queue_ms', 'fps_presented')
@@ -48,6 +49,22 @@ def load_samples(path):
         samples.append(sample)
     samples.sort(key=lambda item: item['t_ms'])
     return samples, {'invalid_lines': invalid, 'duplicates': duplicates, 'out_of_order': out_of_order}
+
+
+def delta_counter_total(samples, field):
+    total = 0
+    observed = False
+    resets = 0
+    for sample in samples:
+        value = sample[field]
+        if value is None:
+            continue
+        observed = True
+        if value < 0:
+            resets += 1
+            continue
+        total += value
+    return (total if observed else None), resets
 
 
 def counter_total(samples, field):
@@ -109,7 +126,8 @@ def summarize_samples(samples, warmup_seconds=DEFAULT_WARMUP_SECONDS):
     counters = {}
     resets = 0
     for field in COUNTER_FIELDS:
-        totals = [counter_total(group, field) for group in sessions.values()]
+        aggregator = delta_counter_total if field in DELTA_COUNTER_FIELDS else counter_total
+        totals = [aggregator(group, field) for group in sessions.values()]
         observed = [total for total, _ in totals if total is not None]
         counters[field] = sum(observed) if observed else None
         resets += sum(count for _, count in totals)

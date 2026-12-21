@@ -101,29 +101,103 @@ class CounterTest(ComparatorTestCase):
             session(5, 2, drops_decode=3, reconnects=1),
         ])
         summary = run['summary']
-        self.assertEqual(summary['counters']['drops_decode'], 13)
+        self.assertEqual(summary['counters']['drops_decode'], 20)
         self.assertEqual(summary['counters']['reconnects'], 2)
         self.assertEqual(summary['reopens'], 1)
         self.assertGreaterEqual(summary['counter_resets'], 1)
 
     def test_counter_going_backwards_inside_a_generation_is_a_reset(self):
-        run = self.run_of([session(0, 1, drops_render=10), session(1, 1, drops_render=14), session(2, 1, drops_render=1), session(3, 1, drops_render=3)])
-        self.assertEqual(run['summary']['counters']['drops_render'], 6)
+        run = self.run_of([session(0, 1, reconnects=10), session(1, 1, reconnects=14), session(2, 1, reconnects=1), session(3, 1, reconnects=3)])
+        self.assertEqual(run['summary']['counters']['reconnects'], 6)
+        self.assertEqual(run['summary']['counter_resets'], 1)
 
     def test_sessions_are_accumulated_independently(self):
         run = self.run_of([
-            session(0, 1, 'a', drops_decode=0), session(1, 1, 'a', drops_decode=4),
-            session(0, 1, 'b', drops_decode=100), session(1, 1, 'b', drops_decode=101),
+            session(0, 1, 'a', drops_decode=1, reconnects=0), session(1, 1, 'a', drops_decode=4, reconnects=2),
+            session(0, 1, 'b', drops_decode=2, reconnects=100), session(1, 1, 'b', drops_decode=3, reconnects=101),
         ])
-        self.assertEqual(run['summary']['counters']['drops_decode'], 5)
+        self.assertEqual(run['summary']['counters']['drops_decode'], 10)
+        self.assertEqual(run['summary']['counters']['reconnects'], 3)
 
     def test_single_sample_generation_contributes_nothing(self):
-        run = self.run_of([session(0, 1, drops_decode=7)])
-        self.assertEqual(run['summary']['counters']['drops_decode'], 0)
+        run = self.run_of([session(0, 1, reconnects=7)])
+        self.assertEqual(run['summary']['counters']['reconnects'], 0)
 
     def test_null_counter_is_unknown_not_zero(self):
         run = self.run_of([session(0, 1, queue_ms=3.0), session(1, 1, queue_ms=4.0)])
         self.assertIsNone(run['summary']['counters']['drops_decode'])
+
+    def test_window_deltas_are_summed_without_redifferencing(self):
+        run = self.run_of([
+            session(0, 1, drops_decode=1, drops_render=1),
+            session(1, 1, drops_decode=1, drops_render=1),
+            session(2, 1, drops_decode=1, drops_render=1),
+        ])
+        self.assertEqual(run['summary']['counters']['drops_decode'], 3)
+        self.assertEqual(run['summary']['counters']['drops_render'], 3)
+
+    def test_window_deltas_across_generation_switch_are_all_counted(self):
+        run = self.run_of([
+            session(0, 1, drops_decode=1, drops_render=0, reconnects=0),
+            session(1, 1, drops_decode=2, drops_render=1, reconnects=1),
+            session(2, 2, drops_decode=3, drops_render=2, reconnects=0),
+            session(3, 2, drops_decode=1, drops_render=1, reconnects=2),
+        ])
+        summary = run['summary']
+        self.assertEqual(summary['counters']['drops_decode'], 7)
+        self.assertEqual(summary['counters']['drops_render'], 4)
+        self.assertEqual(summary['counters']['reconnects'], 3)
+        self.assertEqual(summary['reopens'], 1)
+
+    def test_negative_window_delta_is_ignored_and_counted_as_reset(self):
+        run = self.run_of([
+            session(0, 1, drops_decode=2),
+            session(1, 1, drops_decode=-1),
+            session(2, 1, drops_decode=3),
+        ])
+        self.assertEqual(run['summary']['counters']['drops_decode'], 5)
+        self.assertEqual(run['summary']['counter_resets'], 1)
+
+    def test_session_metrics_jsonl_to_comparator_summary(self):
+        raw_lines = [
+            {'kind': 'session', 't_ms': 0, 'session_id': 1, 'generation': 1, 'active': True,
+             'input_w': 640, 'input_h': 360, 'decoder': 'vaapi', 'queue_ms': 10,
+             'drops_decode': 'unknown', 'drops_render': 'unknown', 'reconnects': 0},
+            {'kind': 'session', 't_ms': 1000, 'session_id': 1, 'generation': 1, 'active': True,
+             'input_w': 640, 'input_h': 360, 'decoder': 'vaapi', 'queue_ms': 12,
+             'drops_decode': 1, 'drops_render': 1, 'reconnects': 0},
+            {'kind': 'session', 't_ms': 2000, 'session_id': 1, 'generation': 1, 'active': True,
+             'input_w': 640, 'input_h': 360, 'decoder': 'vaapi', 'queue_ms': 11,
+             'drops_decode': 1, 'drops_render': 1, 'reconnects': 1},
+            {'kind': 'session', 't_ms': 3000, 'session_id': 1, 'generation': 2, 'active': True,
+             'input_w': 640, 'input_h': 360, 'decoder': 'vaapi', 'queue_ms': 15,
+             'drops_decode': 'unknown', 'drops_render': 'unknown', 'reconnects': 0},
+            {'kind': 'session', 't_ms': 4000, 'session_id': 1, 'generation': 2, 'active': True,
+             'input_w': 640, 'input_h': 360, 'decoder': 'vaapi', 'queue_ms': 9,
+             'drops_decode': 1, 'drops_render': 1, 'reconnects': 0},
+        ]
+        normalized = [
+            {
+                't_ms': row['t_ms'],
+                'scope': 'session',
+                'session_id': str(row['session_id']),
+                'generation': row['generation'],
+                'active': row['active'],
+                'input_w': row['input_w'],
+                'input_h': row['input_h'],
+                'decoder': row['decoder'],
+                'queue_ms': row['queue_ms'],
+                'drops_decode': row['drops_decode'] if isinstance(row['drops_decode'], int) else None,
+                'drops_render': row['drops_render'] if isinstance(row['drops_render'], int) else None,
+                'reconnects': row['reconnects'],
+            }
+            for row in raw_lines
+        ]
+        run = self.run_of(normalized)
+        summary = run['summary']
+        self.assertEqual(summary['counters'], {'drops_decode': 3, 'drops_render': 3, 'reconnects': 1})
+        self.assertEqual(summary['reopens'], 1)
+        self.assertGreaterEqual(summary['counter_resets'], 1)
 
 
 class DataQualityTest(ComparatorTestCase):
