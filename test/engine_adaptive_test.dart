@@ -231,7 +231,7 @@ final class _FakePlaybackAdapter implements PlaybackAdapter {
       spec.probeMetricsGate = null;
       await gate.future;
     }
-    return (
+    return PlaybackMetrics(
       decoder: const MetricKnown('vaapi'),
       decodeDrops: MetricKnown(spec.decodeDrops),
       renderDrops: MetricKnown(spec.renderDrops),

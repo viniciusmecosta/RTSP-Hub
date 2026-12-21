@@ -2776,6 +2776,23 @@ final class _RustSessionEngine extends MonitorEngine {
         decoder: sample?.decoder ?? const MetricUnknown(),
         decodeDrops: sample?.decodeDrops ?? const MetricUnknown(),
         renderDrops: sample?.renderDrops ?? const MetricUnknown(),
+        textureId: sample?.textureId ?? const MetricUnknown(),
+        nominalFps: !live
+            ? const MetricUnknown()
+            : switch (playback?.currentFramesPerSecond) {
+                final double fps => MetricKnown(fps),
+                _ => const MetricUnavailable(),
+              },
+        estimatedVfFps: sample?.estimatedVfFps ?? const MetricUnknown(),
+        networkIssue: live
+            ? playback != null &&
+                  (playback.buffering ||
+                      !playback.playing ||
+                      playback.completed)
+            : null,
+        background:
+            _controller._sourcesById[attempt?.source]?.lastBackground ?? false,
+        mpvOptions: sample?.mpvOptions,
       ),
     );
   }

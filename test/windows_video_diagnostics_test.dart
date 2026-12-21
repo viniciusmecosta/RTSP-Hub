@@ -50,11 +50,16 @@ void main() {
       await tester.pump(const Duration(seconds: 1));
       metrics.dispose();
     }
+    expect(calls, isEmpty);
     debugDefaultTargetPlatformOverride = TargetPlatform.linux;
     final linux = start();
     await tester.pump(const Duration(seconds: 1));
     linux.dispose();
-    expect(calls, isEmpty);
+    if (SessionDiagnosticsFlag.enabled) {
+      expect(calls.first.method, 'VideoOutputManager.SetDiagnostics');
+    } else {
+      expect(calls, isEmpty);
+    }
     debugDefaultTargetPlatformOverride = null;
   });
 

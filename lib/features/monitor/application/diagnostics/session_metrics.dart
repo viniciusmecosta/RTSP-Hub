@@ -6,6 +6,11 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 
+import '../../../../shared/infrastructure/preferences/engine_recovery_preference.dart';
+import '../engine/engine_flags.dart';
+import 'drop_window.dart';
+import 'linux_video_metrics.dart';
+
 abstract final class SessionDiagnosticsFlag {
   static const enabled = bool.fromEnvironment('RTSP_DIAGNOSTICS');
   static const scenario = String.fromEnvironment(
@@ -88,6 +93,12 @@ class SessionProbe {
     this.decoder = const MetricUnknown(),
     this.decodeDrops = const MetricUnknown(),
     this.renderDrops = const MetricUnknown(),
+    this.textureId = const MetricUnknown(),
+    this.nominalFps = const MetricUnknown(),
+    this.estimatedVfFps = const MetricUnknown(),
+    this.networkIssue,
+    this.background,
+    this.mpvOptions,
   });
 
   final int generation;
@@ -98,6 +109,12 @@ class SessionProbe {
   final MetricValue<String> decoder;
   final MetricValue<int> decodeDrops;
   final MetricValue<int> renderDrops;
+  final MetricValue<int> textureId;
+  final MetricValue<double> nominalFps;
+  final MetricValue<double> estimatedVfFps;
+  final bool? networkIssue;
+  final bool? background;
+  final Map<String, MetricValue<String>>? mpvOptions;
 }
 
 typedef MetricsClock = int Function();
@@ -153,17 +170,27 @@ class SessionMetrics {
     TimingsRegistrar? addTimings,
     this._removeTimings,
     int? Function()? residentBytes,
+    this.diagnostics = SessionDiagnosticsFlag.enabled,
+    EngineFlags? engineFlags,
+    EngineRecovery? engineRecovery,
   }) : epoch = ++_epochs,
        _clock = clock ?? _monotonicClock(),
        _sink = sink ?? _debugSink,
        _residentBytes = residentBytes ?? _currentRss {
     if (!enabled) return;
     (addTimings ?? SchedulerBinding.instance.addTimingsCallback)(_onTimings);
-    if (SessionDiagnosticsFlag.enabled &&
-        !kIsWeb &&
-        defaultTargetPlatform == TargetPlatform.windows) {
-      _video = _WindowsVideoMetrics();
-      unawaited(_video!.setEnabled(true));
+    if (diagnostics && !kIsWeb) {
+      if (defaultTargetPlatform == TargetPlatform.windows) {
+        _video = _WindowsVideoMetrics();
+        unawaited(_video!.setEnabled(true));
+      } else if (defaultTargetPlatform == TargetPlatform.linux) {
+        _linux = LinuxVideoChannel();
+        unawaited(_linux!.setEnabled(true));
+      }
+      _emitEngineFlags(
+        engineFlags ?? EngineFlags.current,
+        engineRecovery ?? EngineRecovery.instance,
+      );
     }
   }
 
@@ -174,8 +201,13 @@ class SessionMetrics {
 
   static const variant = 'legacy';
   static int _epochs = 0;
+  static bool _engineFlagsEmitted = false;
+
+  @visibleForTesting
+  static void debugResetProcessRecords() => _engineFlagsEmitted = false;
 
   final bool enabled;
+  final bool diagnostics;
   final String scenario;
   final Duration minInterval;
   final int epoch;
@@ -186,6 +218,9 @@ class SessionMetrics {
   final _tracks = <_ActiveTrack>[];
   final _frames = FrameTimingWindow();
   _WindowsVideoMetrics? _video;
+  LinuxVideoChannel? _linux;
+  final _linuxWindow = LinuxVideoWindow();
+  final _renderNewByTexture = <int, double?>{};
   Timer? _ticker;
   int _nextSessionId = 0;
   int? _lastProcessAt;
@@ -215,6 +250,8 @@ class SessionMetrics {
     _tracks.clear();
     final video = _video;
     if (video != null) unawaited(video.setEnabled(false));
+    final linux = _linux;
+    if (linux != null) unawaited(linux.setEnabled(false));
     if (!enabled) return;
     (_removeTimings ?? SchedulerBinding.instance.removeTimingsCallback)(
       _onTimings,
@@ -291,10 +328,82 @@ class SessionMetrics {
         }),
       );
     }
+    final linux = _linux;
+    if (linux != null) {
+      final ticker = _ticker;
+      unawaited(
+        linux.poll((snapshot) {
+          if (ticker != _ticker) return;
+          _emitLinux(snapshot);
+        }),
+      );
+    }
     for (final track in _tracks.toList()) {
       track._runSampler();
     }
   }
+
+  void _emitLinux(LinuxVideoSnapshot snapshot) {
+    final now = _clock();
+    final result = _linuxWindow.advance(snapshot, now);
+    _renderNewByTexture.clear();
+    for (final sample in result.samples) {
+      final texture = sample.output.textureId;
+      if (texture != null) _renderNewByTexture[texture] = sample.renderNewFps;
+      final owner = texture == null
+          ? null
+          : _tracks
+                .where((track) => track.associatedTexture == texture)
+                .lastOrNull;
+      _emit({
+        'kind': 'linux_video',
+        't_ms': now,
+        'epoch': epoch,
+        'variant': variant,
+        'scenario': scenario,
+        'session_id': owner?.sessionId ?? const MetricUnknown<int>().encoded,
+        'generation':
+            owner?.associatedGeneration ?? const MetricUnknown<int>().encoded,
+        'associated': owner != null,
+        ...sample.fields,
+      });
+    }
+    final manager = result.manager;
+    if (manager != null) {
+      _emit({
+        'kind': 'linux_video_manager',
+        't_ms': now,
+        'epoch': epoch,
+        'variant': variant,
+        'scenario': scenario,
+        ...manager,
+      });
+    }
+  }
+
+  void _emitEngineFlags(EngineFlags flags, EngineRecovery recovery) {
+    if (_engineFlagsEmitted) return;
+    _engineFlagsEmitted = true;
+    _emit({
+      'kind': 'engine_flags',
+      't_ms': _clock(),
+      'epoch': epoch,
+      'variant': variant,
+      'scenario': scenario,
+      'engine': flags.engine.name,
+      'adaptive': flags.engine == EngineMode.rust && flags.adaptive,
+      'adaptive_flag': flags.adaptive,
+      'texture': flags.texture.name,
+      'open_cap': flags.openCap,
+      'defer_thumbnails': flags.deferThumbnails,
+      'recovery_applied': recovery.appliedAtLaunch,
+      'adaptive_override':
+          recovery.adaptiveAtLaunch ?? const MetricUnavailable<bool>().encoded,
+    });
+  }
+
+  double? _renderNewFps(int? texture) =>
+      texture == null ? null : _renderNewByTexture[texture];
 
   void _remove(_ActiveTrack track) {
     _tracks.remove(track);
@@ -388,6 +497,13 @@ class _ActiveTrack extends SessionMetricsTrack {
   int? _dropsGeneration;
   int? _decodeBase;
   int? _renderBase;
+  DropWindowState _dropWindow = DropWindowState.initial;
+  int? _textureId;
+  int? _optionsGeneration;
+
+  int? get associatedTexture => _closed ? null : _textureId;
+
+  int get associatedGeneration => _generation;
 
   @override
   bool get enabled => !_closed;
@@ -404,6 +520,7 @@ class _ActiveTrack extends SessionMetricsTrack {
     _textureWidth = null;
     _textureHeight = null;
     _textureBasis = null;
+    _textureId = null;
     _transition(SessionPhase.queued, 'request');
   }
 
@@ -487,6 +604,7 @@ class _ActiveTrack extends SessionMetricsTrack {
       _dropsGeneration = probe.generation;
       _decodeBase = null;
       _renderBase = null;
+      _dropWindow = DropWindowState.initial;
     }
     final decode = _delta(probe.decodeDrops, _decodeBase);
     _decodeBase = decode.base;
@@ -495,6 +613,25 @@ class _ActiveTrack extends SessionMetricsTrack {
     final requestAt = _requestAt;
     final admitAt = _admitAt;
     final current = probe.generation == _generation;
+    final nominalFps = switch (probe.nominalFps) {
+      MetricKnown<double>(:final value) => value,
+      _ => null,
+    };
+    final window = advanceDropWindow(
+      _dropWindow,
+      nowMs: now,
+      decodeDrops: probe.decodeDrops,
+      renderDrops: probe.renderDrops,
+      nominalFps: nominalFps,
+    );
+    _dropWindow = window.next;
+    if (current) {
+      _textureId = switch (probe.textureId) {
+        MetricKnown<int>(:final value) => value,
+        _ => _textureId,
+      };
+    }
+    final dropSample = window.sample;
     _hub._emit({
       ..._hub._header('session', now, sessionId),
       'generation': probe.generation,
@@ -517,7 +654,38 @@ class _ActiveTrack extends SessionMetricsTrack {
       'drops_render': render.value.encoded,
       'fps_presented': const MetricUnavailable<double>().encoded,
       'reconnects': probe.reconnects,
+      'texture_id': probe.textureId.encoded,
+      'nominal_fps': probe.nominalFps.encoded,
+      'frame_interval_us': nominalFps == null || nominalFps <= 0
+          ? const MetricUnavailable<int>().encoded
+          : (1000000 / nominalFps).round(),
+      'dropped_frames':
+          dropSample?.droppedFrames ?? const MetricUnavailable<int>().encoded,
+      'total_frames':
+          dropSample?.totalFrames ?? const MetricUnavailable<int>().encoded,
+      'network_issue':
+          probe.networkIssue ?? const MetricUnavailable<bool>().encoded,
+      'background': probe.background ?? const MetricUnavailable<bool>().encoded,
+      'c4_state': probe.background == true
+          ? 'background'
+          : probe.networkIssue == true
+          ? 'network_issue'
+          : window.discard?.name ?? 'ok',
+      'estimated_vf_fps': probe.estimatedVfFps.encoded,
+      'render_new_fps':
+          _hub._renderNewFps(_textureId) ??
+          const MetricUnavailable<double>().encoded,
     });
+    final options = probe.mpvOptions;
+    if (options != null && current && _optionsGeneration != probe.generation) {
+      _optionsGeneration = probe.generation;
+      _hub._emit({
+        ..._hub._header('mpv_options', now, sessionId),
+        'generation': probe.generation,
+        'texture_id': probe.textureId.encoded,
+        for (final entry in options.entries) entry.key: entry.value.encoded,
+      });
+    }
   }
 
   @override

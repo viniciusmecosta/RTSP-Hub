@@ -16,11 +16,26 @@ import 'windows_video_queue.dart';
 
 typedef HealthSample = ({double? videoPts, double? inputBytesPerSecond});
 
-typedef PlaybackMetrics = ({
-  MetricValue<String> decoder,
-  MetricValue<int> decodeDrops,
-  MetricValue<int> renderDrops,
-});
+typedef MpvOptionsSnapshot = Map<String, MetricValue<String>>;
+
+@immutable
+class PlaybackMetrics {
+  const PlaybackMetrics({
+    required this.decoder,
+    required this.decodeDrops,
+    required this.renderDrops,
+    this.textureId = const MetricUnavailable(),
+    this.estimatedVfFps = const MetricUnavailable(),
+    this.mpvOptions,
+  });
+
+  final MetricValue<String> decoder;
+  final MetricValue<int> decodeDrops;
+  final MetricValue<int> renderDrops;
+  final MetricValue<int> textureId;
+  final MetricValue<double> estimatedVfFps;
+  final MpvOptionsSnapshot? mpvOptions;
+}
 
 abstract interface class PlaybackAdapter {
   Player get player;
@@ -68,6 +83,8 @@ class LegacyPlaybackAdapter implements PlaybackAdapter {
     this.timeout = const Duration(seconds: 8),
     required int bufferSize,
     WindowsVideoQueue? windowsQueue,
+    this.diagnostics = SessionDiagnosticsFlag.enabled,
+    this.propertyReader,
   }) : _windowsQueue = windowsQueue ?? WindowsVideoQueue.current,
        player = factory.createPlayer(
          PlayerConfiguration(
@@ -81,6 +98,9 @@ class LegacyPlaybackAdapter implements PlaybackAdapter {
   final LegacyPlayerFactory factory;
   final Uri Function() resolveStream;
   final Duration? timeout;
+  final bool diagnostics;
+  final Future<String> Function(String name)? propertyReader;
+  bool _mpvOptionsRead = false;
   final WindowsVideoQueue _windowsQueue;
   final _released = Completer<void>();
   @override
@@ -399,32 +419,66 @@ class LegacyPlaybackAdapter implements PlaybackAdapter {
     }
   }
 
+  static const _mpvOptionNames = {
+    'scale': 'scale',
+    'cscale': 'cscale',
+    'dscale': 'dscale',
+    'dither': 'dither',
+    'hwdec_current': 'hwdec-current',
+    'hwdec_interop': 'hwdec-interop',
+    'video_out_w': 'video-out-params/dw',
+    'video_out_h': 'video-out-params/dh',
+    'mpv_version': 'mpv-version',
+  };
+
+  Future<MetricValue<String>> _readProperty(String name) async {
+    final reader = propertyReader;
+    final backend = reader == null ? player.platform : null;
+    if (reader == null &&
+        (backend == null || !isNativePlayerBackend(backend))) {
+      return const MetricUnavailable();
+    }
+    try {
+      final value =
+          await (reader != null
+                  ? reader(name)
+                  : getNativePlayerProperty(backend!, name))
+              .timeout(const Duration(milliseconds: 750));
+      return value.isEmpty ? const MetricUnavailable() : MetricKnown(value);
+    } on Object {
+      return const MetricUnavailable();
+    }
+  }
+
   @override
   Future<PlaybackMetrics> probeMetrics() async {
-    final backend = player.platform;
-    Future<MetricValue<String>> property(String name) async {
-      if (backend == null || !isNativePlayerBackend(backend)) {
-        return const MetricUnavailable();
-      }
-      try {
-        final value = await getNativePlayerProperty(
-          backend,
-          name,
-        ).timeout(const Duration(milliseconds: 750));
-        return value.isEmpty ? const MetricUnavailable() : MetricKnown(value);
-      } on Object {
-        return const MetricUnavailable();
+    final decoder = await _readProperty('hwdec-current');
+    final decodeDrops = await _readProperty('decoder-frame-drop-count');
+    final renderDrops = await _readProperty('frame-drop-count');
+    MetricValue<double> estimatedVfFps = const MetricUnavailable();
+    MpvOptionsSnapshot? mpvOptions;
+    if (diagnostics) {
+      estimatedVfFps = (await _readProperty('estimated-vf-fps'))
+          .map(double.tryParse);
+      if (!_mpvOptionsRead) {
+        _mpvOptionsRead = true;
+        mpvOptions = {
+          for (final entry in _mpvOptionNames.entries)
+            entry.key: await _readProperty(entry.value),
+        };
       }
     }
+    final textureId = diagnostics ? _videoController?.id.value : null;
 
-    final decoder = await property('hwdec-current');
-    final decodeDrops = await property('decoder-frame-drop-count');
-    final renderDrops = await property('frame-drop-count');
-
-    return (
+    return PlaybackMetrics(
       decoder: decoder,
       decodeDrops: decodeDrops.map(int.tryParse),
       renderDrops: renderDrops.map(int.tryParse),
+      textureId: textureId == null
+          ? const MetricUnavailable()
+          : MetricKnown(textureId),
+      estimatedVfFps: estimatedVfFps,
+      mpvOptions: mpvOptions,
     );
   }
 
