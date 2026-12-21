@@ -12,6 +12,10 @@
 #include <flutter_linux/flutter_linux.h>
 #include <epoxy/egl.h>
 
+#include <memory>
+
+#include "../../video_output_diagnostics.h"
+
 #include "mpv/client.h"
 #include "mpv/render.h"
 #include "mpv/render_gl.h"
@@ -58,10 +62,12 @@ G_DECLARE_FINAL_TYPE(VideoOutput,
  * @param enable_hardware_acceleration Whether to enable hardware acceleration.
  * @return VideoOutput*
  */
-VideoOutput* video_output_new(FlTextureRegistrar* texture_registrar,
-                              FlView* view,
-                              gint64 handle,
-                              VideoOutputConfiguration configuration);
+VideoOutput* video_output_new(
+    FlTextureRegistrar* texture_registrar,
+    FlView* view,
+    gint64 handle,
+    VideoOutputConfiguration configuration,
+    std::shared_ptr<VideoOutputDiagnostics> diagnostics = nullptr);
 
 /**
  * @brief Sets the callback invoked when the texture ID updates i.e. video
@@ -103,6 +109,12 @@ guint8* video_output_get_pixel_buffer(VideoOutput* self);
 gint64 video_output_get_width(VideoOutput* self);
 
 gint64 video_output_get_height(VideoOutput* self);
+
+gint64 video_output_get_width_from(VideoOutput* self, SizeQueryOrigin origin);
+
+gint64 video_output_get_height_from(VideoOutput* self, SizeQueryOrigin origin);
+
+VideoOutputDiagnostics* video_output_get_diagnostics(VideoOutput* self);
 
 gint64 video_output_get_texture_id(VideoOutput* self);
 

@@ -72,4 +72,9 @@ void video_output_manager_set_size(VideoOutputManager* self,
  */
 void video_output_manager_dispose(VideoOutputManager* self, gint64 handle);
 
+void video_output_manager_set_diagnostics(VideoOutputManager* self,
+                                          gboolean enabled);
+
+FlValue* video_output_manager_read_diagnostics(VideoOutputManager* self);
+
 #endif

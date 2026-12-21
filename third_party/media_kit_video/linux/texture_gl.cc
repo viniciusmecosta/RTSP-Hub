@@ -11,6 +11,15 @@
 #include <epoxy/gl.h>
 #include <epoxy/egl.h>
 
+#include "video_output_diagnostics.h"
+
+static_assert(kFrameInfoPresent == MPV_RENDER_FRAME_INFO_PRESENT,
+              "frame info flag mismatch");
+static_assert(kFrameInfoRedraw == MPV_RENDER_FRAME_INFO_REDRAW,
+              "frame info flag mismatch");
+static_assert(kFrameInfoRepeat == MPV_RENDER_FRAME_INFO_REPEAT,
+              "frame info flag mismatch");
+
 // EGLImage extension function pointers
 typedef EGLImageKHR (*PFNEGLCREATEIMAGEKHRPROC)(EGLDisplay dpy, EGLContext ctx, EGLenum target, EGLClientBuffer buffer, const EGLint *attrib_list);
 typedef EGLBoolean (*PFNEGLDESTROYIMAGEKHRPROC)(EGLDisplay dpy, EGLImageKHR image);
@@ -155,6 +164,11 @@ gboolean texture_gl_populate_texture(FlTextureGL* texture,
                                      GError** error) {
   TextureGL* self = TEXTURE_GL(texture);
   VideoOutput* video_output = self->video_output;
+  VideoOutputDiagnostics* diagnostics = video_output_get_diagnostics(video_output);
+  PopulateTrace trace;
+  if (diagnostics != NULL) {
+    trace = diagnostics->BeginPopulate();
+  }
   delete_pending_flutter_textures();
   
   gint32 required_width = (guint32)video_output_get_width(video_output);
@@ -166,6 +180,9 @@ gboolean texture_gl_populate_texture(FlTextureGL* texture,
                       self->current_height != required_height;
     
     if (first_frame || resize) {
+      if (diagnostics != NULL) {
+        diagnostics->Resize();
+      }
       // Save Flutter's current EGL context
       EGLDisplay flutter_display = eglGetCurrentDisplay();
       EGLContext flutter_context = eglGetCurrentContext();
@@ -176,7 +193,9 @@ gboolean texture_gl_populate_texture(FlTextureGL* texture,
       EGLContext egl_context = video_output_get_egl_context(video_output);
       
       // Switch to mpv's isolated context to create/resize mpv's texture and FBO
+      int64_t switch_mark = trace.Mark();
       eglMakeCurrent(egl_display, EGL_NO_SURFACE, EGL_NO_SURFACE, egl_context);
+      trace.AddMakeCurrent(switch_mark);
       
       // Free previous resources in mpv's context
       if (!first_frame) {
@@ -220,7 +239,10 @@ gboolean texture_gl_populate_texture(FlTextureGL* texture,
       glFlush();
       
       // Switch back to Flutter's context to create/update Flutter's texture
+      switch_mark = trace.Mark();
       eglMakeCurrent(flutter_display, flutter_draw, flutter_read, flutter_context);
+      trace.AddMakeCurrent(switch_mark);
+      trace.SwitchPairDone();
       
       // Free previous Flutter texture
       if (!first_frame && self->name != 0) {
@@ -257,7 +279,9 @@ gboolean texture_gl_populate_texture(FlTextureGL* texture,
     mpv_render_context* render_context = video_output_get_render_context(video_output);
     
     // Switch to mpv's isolated context for rendering
+    int64_t render_switch_mark = trace.Mark();
     eglMakeCurrent(egl_display, EGL_NO_SURFACE, EGL_NO_SURFACE, egl_context);
+    trace.AddMakeCurrent(render_switch_mark);
     
     // Bind mpv's FBO
     glBindFramebuffer(GL_FRAMEBUFFER, self->fbo);
@@ -270,7 +294,18 @@ gboolean texture_gl_populate_texture(FlTextureGL* texture,
         {MPV_RENDER_PARAM_FLIP_Y, &flip_y},
         {MPV_RENDER_PARAM_INVALID, NULL},
     };
+    if (trace.active()) {
+      trace.UpdateResult((mpv_render_context_update(render_context) &
+                          MPV_RENDER_UPDATE_FRAME) != 0);
+      mpv_render_frame_info frame_info{};
+      mpv_render_param info_param{MPV_RENDER_PARAM_NEXT_FRAME_INFO,
+                                  &frame_info};
+      int info_status = mpv_render_context_get_info(render_context, info_param);
+      trace.FrameInfo(info_status, frame_info.flags);
+    }
+    int64_t render_mark = trace.Mark();
     mpv_render_context_render(render_context, params);
+    trace.RenderDone(render_mark);
     
     // Unbind FBO
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
@@ -279,7 +314,10 @@ gboolean texture_gl_populate_texture(FlTextureGL* texture,
     glFlush();
     
     // Restore Flutter's context
+    render_switch_mark = trace.Mark();
     eglMakeCurrent(flutter_display, flutter_draw, flutter_read, flutter_context);
+    trace.AddMakeCurrent(render_switch_mark);
+    trace.SwitchPairDone();
   }
   
   *target = GL_TEXTURE_2D;

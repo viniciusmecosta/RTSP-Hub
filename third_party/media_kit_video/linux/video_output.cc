@@ -33,6 +33,7 @@ struct _VideoOutput {
   gpointer texture_update_callback_context;
   FlTextureRegistrar* texture_registrar;
   gboolean destroyed;
+  std::shared_ptr<VideoOutputDiagnostics>* diagnostics;
 };
 
 G_DEFINE_TYPE(VideoOutput, video_output, G_TYPE_OBJECT)
@@ -112,8 +113,16 @@ static void video_output_dispose(GObject* object) {
   G_OBJECT_CLASS(video_output_parent_class)->dispose(object);
 }
 
+static void video_output_finalize(GObject* object) {
+  VideoOutput* self = VIDEO_OUTPUT(object);
+  delete self->diagnostics;
+  self->diagnostics = nullptr;
+  G_OBJECT_CLASS(video_output_parent_class)->finalize(object);
+}
+
 static void video_output_class_init(VideoOutputClass* klass) {
   G_OBJECT_CLASS(klass)->dispose = video_output_dispose;
+  G_OBJECT_CLASS(klass)->finalize = video_output_finalize;
 }
 
 static void video_output_init(VideoOutput* self) {
@@ -132,6 +141,7 @@ static void video_output_init(VideoOutput* self) {
   self->texture_update_callback_context = NULL;
   self->texture_registrar = NULL;
   self->destroyed = FALSE;
+  self->diagnostics = nullptr;
   g_mutex_init(&self->mutex);
 }
 
@@ -155,11 +165,17 @@ static EGLDisplay media_kit_platform_egl_display() {
   return display;
 }
 
-VideoOutput* video_output_new(FlTextureRegistrar* texture_registrar,
-                              FlView* view,
-                              gint64 handle,
-                              VideoOutputConfiguration configuration) {
+VideoOutput* video_output_new(
+    FlTextureRegistrar* texture_registrar,
+    FlView* view,
+    gint64 handle,
+    VideoOutputConfiguration configuration,
+    std::shared_ptr<VideoOutputDiagnostics> diagnostics) {
   VideoOutput* self = VIDEO_OUTPUT(g_object_new(video_output_get_type(), NULL));
+  if (diagnostics) {
+    self->diagnostics =
+        new std::shared_ptr<VideoOutputDiagnostics>(std::move(diagnostics));
+  }
   self->texture_registrar = texture_registrar;
   self->handle = (mpv_handle*)handle;
   self->width = configuration.width;
@@ -257,6 +273,9 @@ VideoOutput* video_output_new(FlTextureRegistrar* texture_registrar,
           if (eglMakeCurrent(self->egl_display, EGL_NO_SURFACE, EGL_NO_SURFACE, self->egl_context)) {
             // Create texture with our isolated context
             self->texture_gl = texture_gl_new(self);
+            if (self->diagnostics) {
+              (*self->diagnostics)->SetTextureId((gint64)self->texture_gl);
+            }
             
             if (fl_texture_registrar_register_texture(
                     texture_registrar, FL_TEXTURE(self->texture_gl))) {
@@ -293,11 +312,17 @@ VideoOutput* video_output_new(FlTextureRegistrar* texture_registrar,
                       if (self->destroyed) {
                         return;
                       }
+                      if (self->diagnostics) {
+                        (*self->diagnostics)->UpdateCallback();
+                      }
                       fl_texture_registrar_mark_texture_frame_available(
                           self->texture_registrar, FL_TEXTURE(self->texture_gl));
                     },
                     self);
                 hardware_acceleration_supported = TRUE;
+                if (self->diagnostics) {
+                  (*self->diagnostics)->SetRenderer(VideoRenderer::kGl);
+                }
                 g_print("media_kit: VideoOutput: H/W rendering with isolated EGL context.\n");
               } else {
                 g_printerr("media_kit: VideoOutput: Failed to create mpv_render_context.\n");
@@ -331,6 +356,10 @@ VideoOutput* video_output_new(FlTextureRegistrar* texture_registrar,
     self->pixel_buffer = g_new0(guint8, SW_RENDERING_PIXEL_BUFFER_SIZE);
     self->texture_gl = NULL;
     self->texture_sw = texture_sw_new(self);
+    if (self->diagnostics) {
+      (*self->diagnostics)->SetTextureId((gint64)self->texture_sw);
+      (*self->diagnostics)->SetRenderer(VideoRenderer::kSw);
+    }
     if (fl_texture_registrar_register_texture(texture_registrar,
                                               FL_TEXTURE(self->texture_sw))) {
       mpv_render_param params[] = {
@@ -342,6 +371,10 @@ VideoOutput* video_output_new(FlTextureRegistrar* texture_registrar,
         mpv_render_context_set_update_callback(
             self->render_context,
             [](void* data) {
+              VideoOutput* output = (VideoOutput*)data;
+              if (output->diagnostics) {
+                (*output->diagnostics)->UpdateCallback();
+              }
               gdk_threads_add_idle(
                   [](gpointer data) -> gboolean {
                     VideoOutput* self = (VideoOutput*)data;
@@ -349,6 +382,10 @@ VideoOutput* video_output_new(FlTextureRegistrar* texture_registrar,
                       return FALSE;
                     }
                     g_mutex_lock(&self->mutex);
+                    PopulateTrace trace;
+                    if (self->diagnostics) {
+                      trace = (*self->diagnostics)->BeginPopulate();
+                    }
                     gint64 width = video_output_get_width(self);
                     gint64 height = video_output_get_height(self);
                     if (width > 0 && height > 0) {
@@ -361,11 +398,14 @@ VideoOutput* video_output_new(FlTextureRegistrar* texture_registrar,
                           {MPV_RENDER_PARAM_SW_POINTER, self->pixel_buffer},
                           {MPV_RENDER_PARAM_INVALID, (void*)0},
                       };
+                      int64_t render_mark = trace.Mark();
                       mpv_render_context_render(self->render_context, params);
+                      trace.RenderDone(render_mark);
                       fl_texture_registrar_mark_texture_frame_available(
                           self->texture_registrar,
                           FL_TEXTURE(self->texture_sw));
                     }
+                    trace.End();
                     g_mutex_unlock(&self->mutex);
                     return FALSE;
                   },
@@ -440,6 +480,18 @@ guint8* video_output_get_pixel_buffer(VideoOutput* self) {
 }
 
 gint64 video_output_get_width(VideoOutput* self) {
+  return video_output_get_width_from(self, SizeQueryOrigin::kPopulate);
+}
+
+gint64 video_output_get_height(VideoOutput* self) {
+  return video_output_get_height_from(self, SizeQueryOrigin::kPopulate);
+}
+
+VideoOutputDiagnostics* video_output_get_diagnostics(VideoOutput* self) {
+  return self->diagnostics ? self->diagnostics->get() : nullptr;
+}
+
+gint64 video_output_get_width_from(VideoOutput* self, SizeQueryOrigin origin) {
   // Fixed width.
   if (self->width) {
     return self->width;
@@ -450,6 +502,9 @@ gint64 video_output_get_width(VideoOutput* self) {
   gint64 height = 0;
 
   mpv_node params;
+  if (self->diagnostics) {
+    (*self->diagnostics)->SizeQuery(origin);
+  }
   mpv_get_property(self->handle, "video-out-params", MPV_FORMAT_NODE, &params);
 
   int64_t dw = 0, dh = 0, rotate = 0;
@@ -489,7 +544,7 @@ gint64 video_output_get_width(VideoOutput* self) {
   return width;
 }
 
-gint64 video_output_get_height(VideoOutput* self) {
+gint64 video_output_get_height_from(VideoOutput* self, SizeQueryOrigin origin) {
   // Fixed height.
   if (self->width) {
     return self->height;
@@ -500,6 +555,9 @@ gint64 video_output_get_height(VideoOutput* self) {
   gint64 height = 0;
 
   mpv_node params;
+  if (self->diagnostics) {
+    (*self->diagnostics)->SizeQuery(origin);
+  }
   mpv_get_property(self->handle, "video-out-params", MPV_FORMAT_NODE, &params);
 
   int64_t dw = 0, dh = 0, rotate = 0;
@@ -554,8 +612,8 @@ gint64 video_output_get_texture_id(VideoOutput* self) {
 
 void video_output_notify_texture_update(VideoOutput* self) {
   gint64 id = video_output_get_texture_id(self);
-  gint64 width = video_output_get_width(self);
-  gint64 height = video_output_get_height(self);
+  gint64 width = video_output_get_width_from(self, SizeQueryOrigin::kNotify);
+  gint64 height = video_output_get_height_from(self, SizeQueryOrigin::kNotify);
   gpointer context = self->texture_update_callback_context;
   if (self->texture_update_callback != NULL) {
     self->texture_update_callback(id, width, height, context);
