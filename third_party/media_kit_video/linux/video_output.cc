@@ -372,6 +372,9 @@ VideoOutput* video_output_new(
             self->render_context,
             [](void* data) {
               VideoOutput* output = (VideoOutput*)data;
+              if (output->destroyed) {
+                return;
+              }
               if (output->diagnostics) {
                 (*output->diagnostics)->UpdateCallback();
               }
