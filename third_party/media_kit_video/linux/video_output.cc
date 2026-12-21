@@ -9,6 +9,7 @@
 #include "include/media_kit_video/video_output.h"
 #include "include/media_kit_video/texture_gl.h"
 #include "include/media_kit_video/texture_sw.h"
+#include "video_output_size.h"
 
 #include <epoxy/egl.h>
 #include <epoxy/glx.h>
@@ -457,8 +458,11 @@ void video_output_set_size(VideoOutput* self, gint64 width, gint64 height) {
   }
   // S/W
   if (self->texture_sw) {
-    self->width = CLAMP(width, 0, SW_RENDERING_MAX_WIDTH);
-    self->height = CLAMP(height, 0, SW_RENDERING_MAX_HEIGHT);
+    VideoOutputSize fitted = FitSoftwareSize({width, height},
+                                             SW_RENDERING_MAX_WIDTH,
+                                             SW_RENDERING_MAX_HEIGHT);
+    self->width = fitted.width;
+    self->height = fitted.height;
   }
 }
 
@@ -494,6 +498,25 @@ VideoOutputDiagnostics* video_output_get_diagnostics(VideoOutput* self) {
   return self->diagnostics ? self->diagnostics->get() : nullptr;
 }
 
+static VideoOutputSize video_output_natural_size(VideoOutput* self,
+                                                 SizeQueryOrigin origin) {
+  if (self->diagnostics) {
+    (*self->diagnostics)->SizeQuery(origin);
+  }
+  VideoOutputSize size = QueryDisplaySize<mpv_node>(
+      VideoOutParamsFormats{MPV_FORMAT_NODE_MAP, MPV_FORMAT_INT64},
+      [self](mpv_node* node) {
+        return mpv_get_property(self->handle, "video-out-params",
+                                MPV_FORMAT_NODE, node);
+      },
+      [](mpv_node* node) { mpv_free_node_contents(node); });
+  if (self->texture_sw != NULL) {
+    size = FitSoftwareSize(size, SW_RENDERING_MAX_WIDTH,
+                           SW_RENDERING_MAX_HEIGHT);
+  }
+  return size;
+}
+
 gint64 video_output_get_width_from(VideoOutput* self, SizeQueryOrigin origin) {
   // Fixed width.
   if (self->width) {
@@ -501,50 +524,7 @@ gint64 video_output_get_width_from(VideoOutput* self, SizeQueryOrigin origin) {
   }
 
   // Video resolution dependent width.
-  gint64 width = 0;
-  gint64 height = 0;
-
-  mpv_node params;
-  if (self->diagnostics) {
-    (*self->diagnostics)->SizeQuery(origin);
-  }
-  mpv_get_property(self->handle, "video-out-params", MPV_FORMAT_NODE, &params);
-
-  int64_t dw = 0, dh = 0, rotate = 0;
-  if (params.format == MPV_FORMAT_NODE_MAP) {
-    for (int32_t i = 0; i < params.u.list->num; i++) {
-      char* key = params.u.list->keys[i];
-      auto value = params.u.list->values[i];
-      if (value.format == MPV_FORMAT_INT64) {
-        if (strcmp(key, "dw") == 0) {
-          dw = value.u.int64;
-        }
-        if (strcmp(key, "dh") == 0) {
-          dh = value.u.int64;
-        }
-        if (strcmp(key, "rotate") == 0) {
-          rotate = value.u.int64;
-        }
-      }
-    }
-    mpv_free_node_contents(&params);
-  }
-
-  width = rotate == 0 || rotate == 180 ? dw : dh;
-  height = rotate == 0 || rotate == 180 ? dh : dw;
-
-  if (self->texture_sw != NULL) {
-    // Make sure |width| & |height| fit between |SW_RENDERING_MAX_WIDTH| &
-    // |SW_RENDERING_MAX_HEIGHT| while maintaining aspect ratio.
-    if (width >= SW_RENDERING_MAX_WIDTH) {
-      return SW_RENDERING_MAX_WIDTH;
-    }
-    if (height >= SW_RENDERING_MAX_HEIGHT) {
-      return width / height * SW_RENDERING_MAX_HEIGHT;
-    }
-  }
-
-  return width;
+  return video_output_natural_size(self, origin).width;
 }
 
 gint64 video_output_get_height_from(VideoOutput* self, SizeQueryOrigin origin) {
@@ -554,50 +534,7 @@ gint64 video_output_get_height_from(VideoOutput* self, SizeQueryOrigin origin) {
   }
 
   // Video resolution dependent height.
-  gint64 width = 0;
-  gint64 height = 0;
-
-  mpv_node params;
-  if (self->diagnostics) {
-    (*self->diagnostics)->SizeQuery(origin);
-  }
-  mpv_get_property(self->handle, "video-out-params", MPV_FORMAT_NODE, &params);
-
-  int64_t dw = 0, dh = 0, rotate = 0;
-  if (params.format == MPV_FORMAT_NODE_MAP) {
-    for (int32_t i = 0; i < params.u.list->num; i++) {
-      char* key = params.u.list->keys[i];
-      auto value = params.u.list->values[i];
-      if (value.format == MPV_FORMAT_INT64) {
-        if (strcmp(key, "dw") == 0) {
-          dw = value.u.int64;
-        }
-        if (strcmp(key, "dh") == 0) {
-          dh = value.u.int64;
-        }
-        if (strcmp(key, "rotate") == 0) {
-          rotate = value.u.int64;
-        }
-      }
-    }
-    mpv_free_node_contents(&params);
-  }
-
-  width = rotate == 0 || rotate == 180 ? dw : dh;
-  height = rotate == 0 || rotate == 180 ? dh : dw;
-
-  if (self->texture_sw != NULL) {
-    // Make sure |width| & |height| fit between |SW_RENDERING_MAX_WIDTH| &
-    // |SW_RENDERING_MAX_HEIGHT| while maintaining aspect ratio.
-    if (height >= SW_RENDERING_MAX_HEIGHT) {
-      return SW_RENDERING_MAX_HEIGHT;
-    }
-    if (width >= SW_RENDERING_MAX_WIDTH) {
-      return height / width * SW_RENDERING_MAX_WIDTH;
-    }
-  }
-
-  return height;
+  return video_output_natural_size(self, origin).height;
 }
 
 gint64 video_output_get_texture_id(VideoOutput* self) {
