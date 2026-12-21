@@ -10,6 +10,7 @@ import '../../domain/rtsp_buffer_policy.dart';
 import '../../domain/rtsp_render_size.dart';
 import '../../domain/rtsp_stream_uri.dart';
 import '../../domain/stream_selection_policy.dart';
+import '../diagnostics/drop_window.dart';
 import '../diagnostics/session_metrics.dart';
 import '../rtsp_connection_coordinator.dart';
 import '../rtsp_session.dart';
@@ -2280,40 +2281,27 @@ final class _RustAttempt {
     _lastRenderDrops = null;
   }
 
-  ({int droppedFrames, int totalFrames})? recordDropMetrics({
+  DropSample? recordDropMetrics({
     required int nowMs,
     required MetricValue<int> decodeDrops,
     required MetricValue<int> renderDrops,
     required double? nominalFps,
   }) {
-    int? delta(MetricValue<int> current, int? previous) => switch (current) {
-      MetricKnown<int>(:final value) =>
-        previous == null || value < previous ? null : value - previous,
-      _ => null,
-    };
-    int? nextBase(MetricValue<int> current) => switch (current) {
-      MetricKnown<int>(:final value) => value,
-      _ => null,
-    };
-    final prevAt = _lastMetricsAtMs;
-    final decodeDelta = delta(decodeDrops, _lastDecodeDrops);
-    final renderDelta = delta(renderDrops, _lastRenderDrops);
-    _lastDecodeDrops = nextBase(decodeDrops);
-    _lastRenderDrops = nextBase(renderDrops);
-    _lastMetricsAtMs = nowMs;
-    if (prevAt == null) return null;
-    final dtMs = nowMs - prevAt;
-    if (dtMs < 1000) return null;
-    if (decodeDelta == null && renderDelta == null) return null;
-    if (nominalFps == null || !nominalFps.isFinite || nominalFps <= 0) {
-      return null;
-    }
-    final expected = (nominalFps * dtMs / 1000.0).round();
-    if (expected <= 0) return null;
-    return (
-      droppedFrames: (decodeDelta ?? 0) + (renderDelta ?? 0),
-      totalFrames: expected,
+    final step = advanceDropWindow(
+      DropWindowState(
+        decodeDrops: _lastDecodeDrops,
+        renderDrops: _lastRenderDrops,
+        atMs: _lastMetricsAtMs,
+      ),
+      nowMs: nowMs,
+      decodeDrops: decodeDrops,
+      renderDrops: renderDrops,
+      nominalFps: nominalFps,
     );
+    _lastDecodeDrops = step.next.decodeDrops;
+    _lastRenderDrops = step.next.renderDrops;
+    _lastMetricsAtMs = step.next.atMs;
+    return step.sample;
   }
 
   void cancelSubscriptions() {
