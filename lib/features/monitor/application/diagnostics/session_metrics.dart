@@ -500,8 +500,10 @@ class _ActiveTrack extends SessionMetricsTrack {
   DropWindowState _dropWindow = DropWindowState.initial;
   int? _textureId;
   int? _optionsGeneration;
+  bool? _lastBackground;
 
-  int? get associatedTexture => _closed ? null : _textureId;
+  int? get associatedTexture =>
+      _closed || phase == SessionPhase.idle ? null : _textureId;
 
   int get associatedGeneration => _generation;
 
@@ -583,7 +585,9 @@ class _ActiveTrack extends SessionMetricsTrack {
 
   @override
   void ended(SessionEndReason reason) {
-    if (_closed || phase == SessionPhase.idle) return;
+    if (_closed) return;
+    _textureId = null;
+    if (phase == SessionPhase.idle) return;
     _transition(SessionPhase.idle, 'ended', extra: {'reason': reason.name});
   }
 
@@ -617,6 +621,13 @@ class _ActiveTrack extends SessionMetricsTrack {
       MetricKnown<double>(:final value) => value,
       _ => null,
     };
+    final background = probe.background;
+    if (background != null) {
+      if (_lastBackground != null && _lastBackground != background) {
+        _dropWindow = DropWindowState.initial;
+      }
+      _lastBackground = background;
+    }
     final window = advanceDropWindow(
       _dropWindow,
       nowMs: now,
@@ -625,7 +636,8 @@ class _ActiveTrack extends SessionMetricsTrack {
       nominalFps: nominalFps,
     );
     _dropWindow = window.next;
-    if (current) {
+    final live = current && phase != SessionPhase.idle;
+    if (live) {
       _textureId = switch (probe.textureId) {
         MetricKnown<int>(:final value) => value,
         _ => _textureId,
@@ -656,7 +668,8 @@ class _ActiveTrack extends SessionMetricsTrack {
       'reconnects': probe.reconnects,
       'texture_id': probe.textureId.encoded,
       'nominal_fps': probe.nominalFps.encoded,
-      'frame_interval_us': nominalFps == null || nominalFps <= 0
+      'frame_interval_us':
+          nominalFps == null || !nominalFps.isFinite || nominalFps <= 0
           ? const MetricUnavailable<int>().encoded
           : (1000000 / nominalFps).round(),
       'dropped_frames':
@@ -673,7 +686,7 @@ class _ActiveTrack extends SessionMetricsTrack {
           : window.discard?.name ?? 'ok',
       'estimated_vf_fps': probe.estimatedVfFps.encoded,
       'render_new_fps':
-          _hub._renderNewFps(_textureId) ??
+          (live ? _hub._renderNewFps(_textureId) : null) ??
           const MetricUnavailable<double>().encoded,
     });
     final options = probe.mpvOptions;

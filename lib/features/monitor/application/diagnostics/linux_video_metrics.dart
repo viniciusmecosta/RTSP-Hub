@@ -241,7 +241,15 @@ class LinuxVideoWindow {
     if (base != null && windowMs != null) {
       final renders = delta('renders');
       final unavailable = delta('frame_info_unavailable');
-      valid = renders == 0 || unavailable * 100 <= renders;
+      final classified =
+          delta('renders_new') +
+          delta('renders_redraw') +
+          delta('renders_repeat') +
+          delta('renders_no_frame') +
+          unavailable;
+      valid =
+          renders == 0 ||
+          (classified == renders && unavailable * 100 <= renders);
       if (valid) renderNewFps = delta('renders_new') * 1000 / windowMs;
     }
     return LinuxVideoSample(

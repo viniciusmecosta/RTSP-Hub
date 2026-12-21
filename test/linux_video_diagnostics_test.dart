@@ -283,7 +283,7 @@ void main() {
         _output(
           populates: 10,
           renders: 10,
-          renderedNew: 8,
+          renderedNew: 10,
           populateBuckets: {3: 10},
           populateMax: 900,
         )
@@ -291,7 +291,7 @@ void main() {
         _output(
           populates: 40,
           renders: 40,
-          renderedNew: 33,
+          renderedNew: 40,
           populateBuckets: {3: 30, 7: 10},
           populateMax: 2000,
         ),
@@ -303,7 +303,7 @@ void main() {
     await tick(tester);
     final row = kind('linux_video').last;
     expect(row['window_ms'], 1000);
-    expect(row['render_new_fps'], 25);
+    expect(row['render_new_fps'], 30);
     expect(row['render_new_valid'], true);
     expect(row['populate_bucket_delta'], {'1000': 20, '2000': 10});
     expect(row['populate_win_p95_us'], 2000);
@@ -318,7 +318,7 @@ void main() {
       _manager(),
       _output(
         renders: step == 0 ? 10 : 110,
-        renderedNew: step == 0 ? 10 : 100,
+        renderedNew: step == 0 ? 10 : 105,
         unavailable: step == 0 ? 0 : 5,
       ),
     ];
