@@ -532,6 +532,8 @@ void main() {
       'video_out_w': const MetricKnown('1920'),
       'video_out_h': const MetricKnown('1080'),
       'mpv_version': const MetricKnown('mpv 0.37.0'),
+      'vd_lavc_threads': const MetricKnown('1'),
+      'hwdec_extra_frames': const MetricKnown('3'),
     };
     track.sample(_probe(options: options));
     now += 1000;
@@ -542,6 +544,8 @@ void main() {
     expect(emitted.single['cscale'], 'unavailable');
     expect(emitted.single['video_out_w'], '1920');
     expect(emitted.single['mpv_version'], 'mpv 0.37.0');
+    expect(emitted.single['vd_lavc_threads'], '1');
+    expect(emitted.single['hwdec_extra_frames'], '3');
     expect(emitted.single['generation'], 1);
     track.requested(2);
     now += 1000;
@@ -681,6 +685,8 @@ void main() {
           'cscale' => '',
           'video-out-params/dw' => '1920',
           'mpv-version' => 'mpv 0.37.0',
+          'vd-lavc-threads' => '1',
+          'hwdec-extra-frames' => '3',
           _ => '3',
         };
       },
@@ -697,11 +703,24 @@ void main() {
       expect(options['cscale'], const MetricUnavailable<String>());
       expect(options['video_out_w'], const MetricKnown('1920'));
       expect(options['mpv_version'], const MetricKnown('mpv 0.37.0'));
-      expect(options.keys, containsAll(['scale', 'dscale', 'dither']));
+      expect(options['vd_lavc_threads'], const MetricKnown('1'));
+      expect(options['hwdec_extra_frames'], const MetricKnown('3'));
+      expect(
+        options.keys,
+        containsAll([
+          'scale',
+          'dscale',
+          'dither',
+          'vd_lavc_threads',
+          'hwdec_extra_frames',
+        ]),
+      );
       final second = await playback.probeMetrics();
       expect(second.mpvOptions, same(options));
       expect(second.estimatedVfFps, const MetricKnown(24.5));
       expect(reads.where((name) => name == 'scale'), hasLength(1));
+      expect(reads.where((name) => name == 'vd-lavc-threads'), hasLength(1));
+      expect(reads.where((name) => name == 'hwdec-extra-frames'), hasLength(1));
     });
 
     test('keeps the old probe cost with diagnostics off', () async {

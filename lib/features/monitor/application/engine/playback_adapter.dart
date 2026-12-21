@@ -85,7 +85,9 @@ class LegacyPlaybackAdapter implements PlaybackAdapter {
     WindowsVideoQueue? windowsQueue,
     this.diagnostics = SessionDiagnosticsFlag.enabled,
     this.propertyReader,
+    Map<String, String>? decodeOverrides,
   }) : _windowsQueue = windowsQueue ?? WindowsVideoQueue.current,
+       _decodeOverridesForSession = decodeOverrides ?? _decodeOverrides,
        player = factory.createPlayer(
          PlayerConfiguration(
            bufferSize: bufferSize,
@@ -100,6 +102,7 @@ class LegacyPlaybackAdapter implements PlaybackAdapter {
   final Duration? timeout;
   final bool diagnostics;
   final Future<String> Function(String name)? propertyReader;
+  final Map<String, String> _decodeOverridesForSession;
   MpvOptionsSnapshot? _mpvOptions;
   final WindowsVideoQueue _windowsQueue;
   final _released = Completer<void>();
@@ -134,6 +137,19 @@ class LegacyPlaybackAdapter implements PlaybackAdapter {
 
   static final bool _softwareVideo =
       desktop && RtspLiveTuning.softwareVideo(Platform.environment);
+
+  static final Map<String, String> _decodeOverrides = resolveDecodeOverrides(
+    desktop: desktop,
+    environment: Platform.environment,
+  );
+
+  @visibleForTesting
+  static Map<String, String> resolveDecodeOverrides({
+    required bool desktop,
+    required Map<String, String> environment,
+  }) => desktop
+      ? Map.unmodifiable(RtspLiveTuning.decodeOverrides(environment))
+      : const {};
 
   @override
   Stream<PlayerLog> get logs => player.stream.log;
@@ -197,6 +213,7 @@ class LegacyPlaybackAdapter implements PlaybackAdapter {
           ...RtspLiveTuning.properties(protocolWhitelist: _protocolWhitelist)
         else
           'cache-on-disk': 'no',
+        ..._decodeOverridesForSession,
         'aid': 'no',
       };
       for (final entry in tuning.entries) {
@@ -429,6 +446,8 @@ class LegacyPlaybackAdapter implements PlaybackAdapter {
     'video_out_w': 'video-out-params/dw',
     'video_out_h': 'video-out-params/dh',
     'mpv_version': 'mpv-version',
+    'vd_lavc_threads': 'vd-lavc-threads',
+    'hwdec_extra_frames': 'hwdec-extra-frames',
   };
 
   Future<MetricValue<String>> _readProperty(String name) async {
