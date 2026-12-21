@@ -24,6 +24,10 @@ fi
 if [[ -n "${RELEASE_BUILD_NUMBER:-}" ]]; then
   build_args+=(--build-number "$RELEASE_BUILD_NUMBER")
 fi
+read -r -a dart_defines <<< "${RTSP_DART_DEFINES:-}"
+for dart_define in "${dart_defines[@]}"; do
+  build_args+=("--dart-define=$dart_define")
+done
 RTSP_FFI="$rtsp_ffi" flutter build linux "${build_args[@]}"
 bundle="$PWD/build/linux/x64/release/bundle"
 ffi_library="$bundle/lib/librtsp_ffi.so"
