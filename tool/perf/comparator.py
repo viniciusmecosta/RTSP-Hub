@@ -8,6 +8,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from perf_schema import SCHEMA_VERSION, ensure_external_directory, normalize_sample, percentile
 
 COMPATIBILITY_KEYS = ('scenario', 'platform', 'machine', 'decoder', 'input_w', 'input_h', 'profile', 'fps_nominal')
+OPTIONAL_COMPATIBILITY_KEYS = ('adaptive', 'renderer')
 DELTA_COUNTER_FIELDS = ('drops_decode', 'drops_render')
 COUNTER_FIELDS = ('drops_decode', 'drops_render', 'reconnects')
 PROCESS_FIELDS = ('cpu_pct', 'rss_mib', 'threads')
@@ -155,9 +156,17 @@ def load_run(path, warmup_seconds=DEFAULT_WARMUP_SECONDS):
     return {'manifest': manifest, 'summary': summary}
 
 
+def present_optional_keys(runs):
+    return tuple(
+        key for key in OPTIONAL_COMPATIBILITY_KEYS
+        if any(run['manifest'].get(key) is not None for run in runs)
+    )
+
+
 def check_compatibility(runs):
+    keys = COMPATIBILITY_KEYS + present_optional_keys(runs)
     differing = [
-        key for key in COMPATIBILITY_KEYS
+        key for key in keys
         if len({json.dumps(run['manifest'].get(key)) for run in runs}) > 1
     ]
     if differing:
@@ -229,10 +238,11 @@ def compare_runs(base_runs, candidate_runs):
         raise ValueError('Cada lado precisa do mesmo número de execuções, pelo menos uma.')
     check_compatibility(base_runs + candidate_runs)
     blocked = 'quality_changed' if quality_confounded(base_runs, candidate_runs) else None
+    compatibility_keys = COMPATIBILITY_KEYS + present_optional_keys(base_runs + candidate_runs)
     comparison = {
         'schema_version': SCHEMA_VERSION,
         'pairs': len(base_runs),
-        'compatibility': {key: base_runs[0]['manifest'].get(key) for key in COMPATIBILITY_KEYS},
+        'compatibility': {key: base_runs[0]['manifest'].get(key) for key in compatibility_keys},
         'base': {'variants': sorted({str(run['manifest'].get('variant')) for run in base_runs}), 'shas': [run['manifest'].get('sha') for run in base_runs]},
         'candidate': {'variants': sorted({str(run['manifest'].get('variant')) for run in candidate_runs}), 'shas': [run['manifest'].get('sha') for run in candidate_runs]},
         'quality_confounded': blocked is not None,

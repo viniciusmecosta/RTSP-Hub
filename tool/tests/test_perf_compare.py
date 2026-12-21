@@ -299,6 +299,48 @@ class CompatibilityTest(ComparatorTestCase):
         with self.assertRaises(ValueError):
             comparator.compare_runs([self.run_of(self.series(1.0))], [])
 
+    def test_adaptive_mismatch_rejects_the_pair(self):
+        base = self.run_of(self.series(10.0), adaptive=True)
+        other = self.run_of(self.series(5.0), adaptive=False)
+        with self.assertRaises(comparator.IncompatibleRuns) as raised:
+            comparator.compare_runs([base], [other])
+        self.assertEqual(raised.exception.keys, ('adaptive',))
+
+    def test_renderer_mismatch_rejects_the_pair(self):
+        base = self.run_of(self.series(10.0), renderer='gl')
+        other = self.run_of(self.series(5.0), renderer='sw')
+        with self.assertRaises(comparator.IncompatibleRuns) as raised:
+            comparator.compare_runs([base], [other])
+        self.assertEqual(raised.exception.keys, ('renderer',))
+
+    def test_effective_decoder_mismatch_rejects_the_pair(self):
+        base = self.run_of(self.series(10.0), decoder='vaapi')
+        other = self.run_of(self.series(5.0), decoder='no')
+        with self.assertRaises(comparator.IncompatibleRuns) as raised:
+            comparator.compare_runs([base], [other])
+        self.assertEqual(raised.exception.keys, ('decoder',))
+
+    def test_optional_compatibility_keys_allow_absent_on_both_sides(self):
+        base = self.run_of(self.series(10.0))
+        other = self.run_of(self.series(5.0))
+        result = comparator.compare_runs([base], [other])
+        self.assertNotIn('adaptive', result['compatibility'])
+        self.assertNotIn('renderer', result['compatibility'])
+
+    def test_optional_compatibility_key_missing_on_one_side_is_incompatible(self):
+        base = self.run_of(self.series(10.0), adaptive=False)
+        other = self.run_of(self.series(5.0))
+        with self.assertRaises(comparator.IncompatibleRuns) as raised:
+            comparator.compare_runs([base], [other])
+        self.assertEqual(raised.exception.keys, ('adaptive',))
+
+    def test_matching_optional_compatibility_keys_are_reported(self):
+        base = self.run_of(self.series(10.0), adaptive=False, renderer='gl')
+        other = self.run_of(self.series(5.0), adaptive=False, renderer='gl')
+        result = comparator.compare_runs([base], [other])
+        self.assertIs(result['compatibility']['adaptive'], False)
+        self.assertEqual(result['compatibility']['renderer'], 'gl')
+
 
 class StatisticsTest(ComparatorTestCase):
     def test_median_of_means_paired_differences_and_gain(self):
