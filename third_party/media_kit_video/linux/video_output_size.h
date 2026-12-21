@@ -2,6 +2,7 @@
 #define LINUX_VIDEO_OUTPUT_SIZE_H_
 
 #include <algorithm>
+#include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <limits>
@@ -18,6 +19,11 @@ struct VideoOutputSize {
   }
 };
 
+struct SoftwareRenderTarget {
+  int32_t size[2];
+  size_t stride;
+};
+
 struct VideoOutParamsFormats {
   int node_map;
   int int64;
@@ -30,6 +36,11 @@ inline VideoOutputSize OrientDisplaySize(int64_t dw,
     return {dw, dh};
   }
   return {dh, dw};
+}
+
+inline SoftwareRenderTarget MakeSoftwareRenderTarget(VideoOutputSize size) {
+  return {{static_cast<int32_t>(size.width), static_cast<int32_t>(size.height)},
+          static_cast<size_t>(size.width) * 4};
 }
 
 namespace video_output_size_detail {

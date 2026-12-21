@@ -393,12 +393,12 @@ VideoOutput* video_output_new(
                     gint64 width = video_output_get_width(self);
                     gint64 height = video_output_get_height(self);
                     if (width > 0 && height > 0) {
-                      gint32 size[]{(gint32)width, (gint32)height};
-                      gint32 pitch = 4 * (gint32)width;
+                      SoftwareRenderTarget target =
+                          MakeSoftwareRenderTarget({width, height});
                       mpv_render_param params[]{
-                          {MPV_RENDER_PARAM_SW_SIZE, size},
+                          {MPV_RENDER_PARAM_SW_SIZE, target.size},
                           {MPV_RENDER_PARAM_SW_FORMAT, (void*)"rgb0"},
-                          {MPV_RENDER_PARAM_SW_STRIDE, &pitch},
+                          {MPV_RENDER_PARAM_SW_STRIDE, &target.stride},
                           {MPV_RENDER_PARAM_SW_POINTER, self->pixel_buffer},
                           {MPV_RENDER_PARAM_INVALID, (void*)0},
                       };
