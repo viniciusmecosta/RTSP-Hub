@@ -167,6 +167,16 @@ void main() {
     );
   });
 
+  test('adapter constructs without injecting decode overrides', () {
+    final adapter = LegacyPlaybackAdapter(
+      factory: _FakeFactory(_FakePlayer(_NativeBackend())),
+      resolveStream: () => Uri.parse('rtsp://127.0.0.1/synthetic'),
+      bufferSize: 1024,
+      windowsQueue: WindowsVideoQueue(mode: WindowsQueueMode.legacy),
+    );
+    expect(adapter.player, isA<_FakePlayer>());
+  });
+
   test('adapter resolves decode overrides only on desktop', () {
     const env = {
       'RTSP_HUB_LAVC_THREADS': '1',
@@ -175,14 +185,14 @@ void main() {
     expect(
       LegacyPlaybackAdapter.resolveDecodeOverrides(
         desktop: true,
-        environment: env,
+        environment: () => env,
       ),
       const {'vd-lavc-threads': '1', 'hwdec-extra-frames': '3'},
     );
     expect(
       LegacyPlaybackAdapter.resolveDecodeOverrides(
         desktop: false,
-        environment: env,
+        environment: () => throw UnsupportedError('Platform._environment'),
       ),
       isEmpty,
     );
@@ -211,6 +221,7 @@ void main() {
       await adapter.prepare(liveTuning: false);
       expect(backend.events, ['cache-on-disk=no', 'aid=no']);
     },
+    testOn: 'vm',
   );
 
   test(
@@ -224,7 +235,7 @@ void main() {
         windowsQueue: WindowsVideoQueue(mode: WindowsQueueMode.legacy),
         decodeOverrides: LegacyPlaybackAdapter.resolveDecodeOverrides(
           desktop: true,
-          environment: const {
+          environment: () => const {
             'RTSP_HUB_LAVC_THREADS': '1',
             'RTSP_HUB_HWDEC_EXTRA_FRAMES': '3',
           },
@@ -248,7 +259,7 @@ void main() {
         windowsQueue: WindowsVideoQueue(mode: WindowsQueueMode.legacy),
         decodeOverrides: LegacyPlaybackAdapter.resolveDecodeOverrides(
           desktop: false,
-          environment: const {
+          environment: () => const {
             'RTSP_HUB_LAVC_THREADS': '1',
             'RTSP_HUB_HWDEC_EXTRA_FRAMES': '3',
           },
@@ -264,5 +275,6 @@ void main() {
         isFalse,
       );
     },
+    testOn: 'vm',
   );
 }

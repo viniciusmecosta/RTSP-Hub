@@ -140,15 +140,15 @@ class LegacyPlaybackAdapter implements PlaybackAdapter {
 
   static final Map<String, String> _decodeOverrides = resolveDecodeOverrides(
     desktop: desktop,
-    environment: Platform.environment,
+    environment: () => Platform.environment,
   );
 
   @visibleForTesting
   static Map<String, String> resolveDecodeOverrides({
     required bool desktop,
-    required Map<String, String> environment,
+    required Map<String, String> Function() environment,
   }) => desktop
-      ? Map.unmodifiable(RtspLiveTuning.decodeOverrides(environment))
+      ? Map.unmodifiable(RtspLiveTuning.decodeOverrides(environment()))
       : const {};
 
   @override
