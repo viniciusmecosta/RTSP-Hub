@@ -699,7 +699,7 @@ void main() {
       expect(options['mpv_version'], const MetricKnown('mpv 0.37.0'));
       expect(options.keys, containsAll(['scale', 'dscale', 'dither']));
       final second = await playback.probeMetrics();
-      expect(second.mpvOptions, isNull);
+      expect(second.mpvOptions, same(options));
       expect(second.estimatedVfFps, const MetricKnown(24.5));
       expect(reads.where((name) => name == 'scale'), hasLength(1));
     });

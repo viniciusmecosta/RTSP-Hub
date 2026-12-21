@@ -100,7 +100,7 @@ class LegacyPlaybackAdapter implements PlaybackAdapter {
   final Duration? timeout;
   final bool diagnostics;
   final Future<String> Function(String name)? propertyReader;
-  bool _mpvOptionsRead = false;
+  MpvOptionsSnapshot? _mpvOptions;
   final WindowsVideoQueue _windowsQueue;
   final _released = Completer<void>();
   @override
@@ -456,17 +456,13 @@ class LegacyPlaybackAdapter implements PlaybackAdapter {
     final decodeDrops = await _readProperty('decoder-frame-drop-count');
     final renderDrops = await _readProperty('frame-drop-count');
     MetricValue<double> estimatedVfFps = const MetricUnavailable();
-    MpvOptionsSnapshot? mpvOptions;
     if (diagnostics) {
       estimatedVfFps = (await _readProperty('estimated-vf-fps'))
           .map(double.tryParse);
-      if (!_mpvOptionsRead) {
-        _mpvOptionsRead = true;
-        mpvOptions = {
-          for (final entry in _mpvOptionNames.entries)
-            entry.key: await _readProperty(entry.value),
-        };
-      }
+      _mpvOptions ??= {
+        for (final entry in _mpvOptionNames.entries)
+          entry.key: await _readProperty(entry.value),
+      };
     }
     final textureId = diagnostics ? _videoController?.id.value : null;
 
@@ -478,7 +474,7 @@ class LegacyPlaybackAdapter implements PlaybackAdapter {
           ? const MetricUnavailable()
           : MetricKnown(textureId),
       estimatedVfFps: estimatedVfFps,
-      mpvOptions: mpvOptions,
+      mpvOptions: _mpvOptions,
     );
   }
 
