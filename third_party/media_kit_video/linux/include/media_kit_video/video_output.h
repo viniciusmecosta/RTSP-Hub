@@ -110,14 +110,18 @@ gint64 video_output_get_width(VideoOutput* self);
 
 gint64 video_output_get_height(VideoOutput* self);
 
-gint64 video_output_get_width_from(VideoOutput* self, SizeQueryOrigin origin);
+void video_output_query_display_size(VideoOutput* self,
+                                     gint64* width,
+                                     gint64* height);
 
-gint64 video_output_get_height_from(VideoOutput* self, SizeQueryOrigin origin);
+void video_output_get_size(VideoOutput* self, gint64* width, gint64* height);
 
 VideoOutputDiagnostics* video_output_get_diagnostics(VideoOutput* self);
 
 gint64 video_output_get_texture_id(VideoOutput* self);
 
-void video_output_notify_texture_update(VideoOutput* self);
+void video_output_notify_texture_update(VideoOutput* self,
+                                        gint64 width,
+                                        gint64 height);
 
 #endif  // VIDEO_OUTPUT_H_

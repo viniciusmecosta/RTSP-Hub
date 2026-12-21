@@ -16,6 +16,8 @@
 #include <gdk/gdkwayland.h>
 #include <gdk/gdkx.h>
 
+#include <new>
+
 struct _VideoOutput {
   GObject parent_instance;
   TextureGL* texture_gl;
@@ -27,8 +29,7 @@ struct _VideoOutput {
   GMutex mutex; /* Only used in S/W rendering. */
   mpv_handle* handle;
   mpv_render_context* render_context;
-  gint64 width;
-  gint64 height;
+  std::atomic<uint64_t> fixed_size;
   VideoOutputConfiguration configuration;
   TextureUpdateCallback texture_update_callback;
   gpointer texture_update_callback_context;
@@ -135,8 +136,7 @@ static void video_output_init(VideoOutput* self) {
   self->pixel_buffer = NULL;
   self->handle = NULL;
   self->render_context = NULL;
-  self->width = 0;
-  self->height = 0;
+  new (&self->fixed_size) std::atomic<uint64_t>(0);
   self->configuration = VideoOutputConfiguration{};
   self->texture_update_callback = NULL;
   self->texture_update_callback_context = NULL;
@@ -179,8 +179,9 @@ VideoOutput* video_output_new(
   }
   self->texture_registrar = texture_registrar;
   self->handle = (mpv_handle*)handle;
-  self->width = configuration.width;
-  self->height = configuration.height;
+  self->fixed_size.store(
+      PackVideoOutputSize({configuration.width, configuration.height}),
+      std::memory_order_release);
   self->configuration = configuration;
 #ifndef MPV_RENDER_API_TYPE_SW
   // MPV_RENDER_API_TYPE_SW must be available for S/W rendering.
@@ -357,6 +358,9 @@ VideoOutput* video_output_new(
     self->pixel_buffer = g_new0(guint8, SW_RENDERING_PIXEL_BUFFER_SIZE);
     self->texture_gl = NULL;
     self->texture_sw = texture_sw_new(self);
+    VideoOutputSize configured = UnpackVideoOutputSize(
+        self->fixed_size.load(std::memory_order_acquire));
+    video_output_set_size(self, configured.width, configured.height);
     if (self->diagnostics) {
       (*self->diagnostics)->SetTextureId((gint64)self->texture_sw);
       (*self->diagnostics)->SetRenderer(VideoRenderer::kSw);
@@ -390,8 +394,9 @@ VideoOutput* video_output_new(
                     if (self->diagnostics) {
                       trace = (*self->diagnostics)->BeginPopulate();
                     }
-                    gint64 width = video_output_get_width(self);
-                    gint64 height = video_output_get_height(self);
+                    gint64 width = 0;
+                    gint64 height = 0;
+                    video_output_get_size(self, &width, &height);
                     if (width > 0 && height > 0) {
                       SoftwareRenderTarget target =
                           MakeSoftwareRenderTarget({width, height});
@@ -436,11 +441,13 @@ void video_output_set_texture_update_callback(
   // invokes the |TextureGL| or |TextureSW| callbacks. Otherwise it will be a
   // never ending deadlock where no video frames are ever rendered.
   gint64 texture_id = video_output_get_texture_id(self);
-  if (self->width == 0 || self->height == 0) {
+  VideoOutputSize fixed =
+      UnpackVideoOutputSize(self->fixed_size.load(std::memory_order_acquire));
+  if (fixed.width == 0 || fixed.height == 0) {
     self->texture_update_callback(texture_id, 1, 1,
                                   self->texture_update_callback_context);
   } else {
-    self->texture_update_callback(texture_id, self->width, self->height,
+    self->texture_update_callback(texture_id, fixed.width, fixed.height,
                                   self->texture_update_callback_context);
   }
 }
@@ -451,19 +458,13 @@ void video_output_set_size(VideoOutput* self, gint64 width, gint64 height) {
   // deadlock. Flutter itself seems to have some synchronization mechanism in
   // rendering & platform channels AFAIK.
 
-  // H/W
-  if (self->texture_gl) {
-    self->width = width;
-    self->height = height;
-  }
+  VideoOutputSize size{width, height};
   // S/W
   if (self->texture_sw) {
-    VideoOutputSize fitted = FitSoftwareSize({width, height},
-                                             SW_RENDERING_MAX_WIDTH,
-                                             SW_RENDERING_MAX_HEIGHT);
-    self->width = fitted.width;
-    self->height = fitted.height;
+    size = FitSoftwareSize(size, SW_RENDERING_MAX_WIDTH,
+                           SW_RENDERING_MAX_HEIGHT);
   }
+  self->fixed_size.store(PackVideoOutputSize(size), std::memory_order_release);
 }
 
 mpv_render_context* video_output_get_render_context(VideoOutput* self) {
@@ -487,21 +488,28 @@ guint8* video_output_get_pixel_buffer(VideoOutput* self) {
 }
 
 gint64 video_output_get_width(VideoOutput* self) {
-  return video_output_get_width_from(self, SizeQueryOrigin::kPopulate);
+  gint64 width = 0;
+  gint64 height = 0;
+  video_output_get_size(self, &width, &height);
+  return width;
 }
 
 gint64 video_output_get_height(VideoOutput* self) {
-  return video_output_get_height_from(self, SizeQueryOrigin::kPopulate);
+  gint64 width = 0;
+  gint64 height = 0;
+  video_output_get_size(self, &width, &height);
+  return height;
 }
 
 VideoOutputDiagnostics* video_output_get_diagnostics(VideoOutput* self) {
   return self->diagnostics ? self->diagnostics->get() : nullptr;
 }
 
-static VideoOutputSize video_output_natural_size(VideoOutput* self,
-                                                 SizeQueryOrigin origin) {
+void video_output_query_display_size(VideoOutput* self,
+                                     gint64* width,
+                                     gint64* height) {
   if (self->diagnostics) {
-    (*self->diagnostics)->SizeQuery(origin);
+    (*self->diagnostics)->SizeQuery(SizeQueryOrigin::kPopulate);
   }
   VideoOutputSize size = QueryDisplaySize<mpv_node>(
       VideoOutParamsFormats{MPV_FORMAT_NODE_MAP, MPV_FORMAT_INT64},
@@ -510,31 +518,21 @@ static VideoOutputSize video_output_natural_size(VideoOutput* self,
                                 MPV_FORMAT_NODE, node);
       },
       [](mpv_node* node) { mpv_free_node_contents(node); });
-  if (self->texture_sw != NULL) {
-    size = FitSoftwareSize(size, SW_RENDERING_MAX_WIDTH,
-                           SW_RENDERING_MAX_HEIGHT);
-  }
-  return size;
+  *width = size.width;
+  *height = size.height;
 }
 
-gint64 video_output_get_width_from(VideoOutput* self, SizeQueryOrigin origin) {
-  // Fixed width.
-  if (self->width) {
-    return self->width;
-  }
-
-  // Video resolution dependent width.
-  return video_output_natural_size(self, origin).width;
-}
-
-gint64 video_output_get_height_from(VideoOutput* self, SizeQueryOrigin origin) {
-  // Fixed height.
-  if (self->width) {
-    return self->height;
-  }
-
-  // Video resolution dependent height.
-  return video_output_natural_size(self, origin).height;
+void video_output_get_size(VideoOutput* self, gint64* width, gint64* height) {
+  VideoOutputSize size = ResolveVideoOutputSize(
+      self->fixed_size.load(std::memory_order_acquire),
+      self->texture_sw != NULL, SW_RENDERING_MAX_WIDTH,
+      SW_RENDERING_MAX_HEIGHT, [self] {
+        VideoOutputSize natural;
+        video_output_query_display_size(self, &natural.width, &natural.height);
+        return natural;
+      });
+  *width = size.width;
+  *height = size.height;
 }
 
 gint64 video_output_get_texture_id(VideoOutput* self) {
@@ -550,10 +548,10 @@ gint64 video_output_get_texture_id(VideoOutput* self) {
   return -1;
 }
 
-void video_output_notify_texture_update(VideoOutput* self) {
+void video_output_notify_texture_update(VideoOutput* self,
+                                        gint64 width,
+                                        gint64 height) {
   gint64 id = video_output_get_texture_id(self);
-  gint64 width = video_output_get_width_from(self, SizeQueryOrigin::kNotify);
-  gint64 height = video_output_get_height_from(self, SizeQueryOrigin::kNotify);
   gpointer context = self->texture_update_callback_context;
   if (self->texture_update_callback != NULL) {
     self->texture_update_callback(id, width, height, context);

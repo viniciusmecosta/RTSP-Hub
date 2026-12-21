@@ -171,8 +171,11 @@ gboolean texture_gl_populate_texture(FlTextureGL* texture,
   }
   delete_pending_flutter_textures();
   
-  gint32 required_width = (guint32)video_output_get_width(video_output);
-  gint32 required_height = (guint32)video_output_get_height(video_output);
+  gint64 size_width = 0;
+  gint64 size_height = 0;
+  video_output_get_size(video_output, &size_width, &size_height);
+  gint32 required_width = (guint32)size_width;
+  gint32 required_height = (guint32)size_height;
   
   if (required_width > 0 && required_height > 0) {
     gboolean first_frame = self->name == 0 || self->fbo == 0 || self->mpv_texture == 0;
@@ -263,7 +266,8 @@ gboolean texture_gl_populate_texture(FlTextureGL* texture,
       self->current_height = required_height;
       
       // Notify Flutter about dimension change
-      video_output_notify_texture_update(video_output);
+      video_output_notify_texture_update(video_output, required_width,
+                                         required_height);
       
       // Flutter's context is already current, so we're ready to render
     }

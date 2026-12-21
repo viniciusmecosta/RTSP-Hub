@@ -2,6 +2,7 @@
 #define LINUX_VIDEO_OUTPUT_SIZE_H_
 
 #include <algorithm>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -36,6 +37,19 @@ inline VideoOutputSize OrientDisplaySize(int64_t dw,
     return {dw, dh};
   }
   return {dh, dw};
+}
+
+inline uint64_t PackVideoOutputSize(VideoOutputSize size) {
+  constexpr int64_t kLimit = std::numeric_limits<uint32_t>::max();
+  const auto width = static_cast<uint64_t>(std::clamp<int64_t>(size.width, 0, kLimit));
+  const auto height =
+      static_cast<uint64_t>(std::clamp<int64_t>(size.height, 0, kLimit));
+  return (width << 32) | height;
+}
+
+inline VideoOutputSize UnpackVideoOutputSize(uint64_t packed) {
+  return {static_cast<int64_t>(packed >> 32),
+          static_cast<int64_t>(packed & 0xffffffffull)};
 }
 
 inline SoftwareRenderTarget MakeSoftwareRenderTarget(VideoOutputSize size) {
@@ -105,6 +119,23 @@ VideoOutputSize QueryDisplaySize(const VideoOutParamsFormats& formats,
   }
   free_node(&node);
   return size;
+}
+
+template <typename Query>
+VideoOutputSize ResolveVideoOutputSize(uint64_t fixed,
+                                       bool software,
+                                       int64_t max_width,
+                                       int64_t max_height,
+                                       Query&& query) {
+  const VideoOutputSize size = UnpackVideoOutputSize(fixed);
+  if (size.width != 0) {
+    return size;
+  }
+  VideoOutputSize natural = query();
+  if (software) {
+    natural = FitSoftwareSize(natural, max_width, max_height);
+  }
+  return natural;
 }
 
 #endif
