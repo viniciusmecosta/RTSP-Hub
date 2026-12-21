@@ -377,4 +377,64 @@ void main() {
       metrics.dispose();
     },
   );
+
+  linuxTest('sw renderer with zero renders in a window is not valid', (
+    tester,
+  ) async {
+    read = () async => [
+      _manager(),
+      _output(renderer: 'sw', populates: 10, renders: 0, renderedNew: 0),
+    ];
+    final metrics = start();
+    metrics.track();
+    await tick(tester);
+    await tick(tester);
+    final row = kind('linux_video').last;
+    expect(row['render_new_valid'], false);
+    expect(row['render_new_fps'], 'unavailable');
+    metrics.dispose();
+  });
+
+  linuxTest('a one frame snapshot tear does not invalidate windows', (
+    tester,
+  ) async {
+    var step = 0;
+    read = () async => [
+      _manager(),
+      switch (step) {
+        0 => _output(populates: 10, renders: 10, renderedNew: 10),
+        1 => _output(populates: 35, renders: 35, renderedNew: 34),
+        _ => _output(populates: 60, renders: 60, renderedNew: 60),
+      },
+    ];
+    final metrics = start();
+    metrics.track();
+    await tick(tester);
+    step = 1;
+    await tick(tester);
+    final torn = kind('linux_video').last;
+    step = 2;
+    await tick(tester);
+    final next = kind('linux_video').last;
+    expect(torn['render_new_valid'], true);
+    expect(next['render_new_valid'], true);
+    metrics.dispose();
+  });
+
+  linuxTest('a two frame gap still invalidates the window', (tester) async {
+    var step = 0;
+    read = () async => [
+      _manager(),
+      step == 0
+          ? _output(populates: 10, renders: 10, renderedNew: 10)
+          : _output(populates: 35, renders: 35, renderedNew: 33),
+    ];
+    final metrics = start();
+    metrics.track();
+    await tick(tester);
+    step = 1;
+    await tick(tester);
+    expect(kind('linux_video').last['render_new_valid'], false);
+    metrics.dispose();
+  });
 }

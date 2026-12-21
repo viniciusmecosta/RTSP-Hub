@@ -248,8 +248,9 @@ class LinuxVideoWindow {
           delta('renders_no_frame') +
           unavailable;
       valid =
-          renders == 0 ||
-          (classified == renders && unavailable * 100 <= renders);
+          output.renderer == 'gl' &&
+          (classified - renders).abs() <= 1 &&
+          unavailable * 100 <= renders;
       if (valid) renderNewFps = delta('renders_new') * 1000 / windowMs;
     }
     return LinuxVideoSample(

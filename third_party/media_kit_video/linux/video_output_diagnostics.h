@@ -345,6 +345,13 @@ class PopulateTrace {
     auto& stats = diag_->stats;
     const auto now = diag_->Now();
     stats.render.Add(now - start_us);
+    const auto epoch = diag_->shared_->epoch.load(std::memory_order_relaxed);
+    const auto previous =
+        stats.last_new_render_us.load(std::memory_order_relaxed);
+    if (outcome_ == Outcome::kNew && previous != kNoTimeUs &&
+        stats.last_new_render_epoch.load(std::memory_order_relaxed) == epoch) {
+      stats.present_interval.Add(now - previous);
+    }
     stats.renders.fetch_add(1, std::memory_order_relaxed);
     switch (outcome_) {
       case Outcome::kUnavailable:
@@ -360,15 +367,6 @@ class PopulateTrace {
         stats.renders_repeat.fetch_add(1, std::memory_order_relaxed);
         break;
       case Outcome::kNew: {
-        const auto epoch =
-            diag_->shared_->epoch.load(std::memory_order_relaxed);
-        const auto previous =
-            stats.last_new_render_us.load(std::memory_order_relaxed);
-        if (previous != kNoTimeUs &&
-            stats.last_new_render_epoch.load(std::memory_order_relaxed) ==
-                epoch) {
-          stats.present_interval.Add(now - previous);
-        }
         stats.last_new_render_us.store(now, std::memory_order_relaxed);
         stats.last_new_render_epoch.store(epoch, std::memory_order_relaxed);
         stats.renders_new.fetch_add(1, std::memory_order_relaxed);
