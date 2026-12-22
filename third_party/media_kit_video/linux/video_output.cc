@@ -16,6 +16,7 @@
 #include <gdk/gdkwayland.h>
 #include <gdk/gdkx.h>
 
+#include <chrono>
 #include <new>
 
 struct _VideoOutput {
@@ -64,39 +65,61 @@ static void video_output_mark_sources(
   }
 }
 
-bool LinuxFramePacer::OnFrame(VideoOutput* output) {
-  return pacer_.OnFrame(
-      reinterpret_cast<FramePacerSource>(output), g_get_monotonic_time(),
-      [this](int64_t delay_us) {
-        timer_ = g_timeout_add_full(
-            G_PRIORITY_HIGH, static_cast<guint>((delay_us + 999) / 1000),
-            &LinuxFramePacer::OnTimeout, this, nullptr);
-      });
+void LinuxFramePacer::Stop() {
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    pacer_.SetEnabled(false);
+    stopping_ = true;
+  }
+  wake_.notify_one();
+  if (thread_.joinable()) {
+    thread_.join();
+  }
 }
 
-gboolean LinuxFramePacer::OnTimeout(gpointer data) {
-  LinuxFramePacer* self = static_cast<LinuxFramePacer*>(data);
-  video_output_mark_sources(self->pacer_.OnTimer(
-      g_get_monotonic_time(), [self] { self->timer_ = 0; }));
-  return G_SOURCE_REMOVE;
+bool LinuxFramePacer::OnFrame(VideoOutput* output) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  const int64_t now_us = g_get_monotonic_time();
+  const FramePacerDecision decision =
+      pacer_.OnFrame(reinterpret_cast<FramePacerSource>(output), now_us);
+  if (decision.action == FramePacerAction::kArmTimer) {
+    deadline_us_ = now_us + decision.delay_us;
+    wake_.notify_one();
+  }
+  return decision.action == FramePacerAction::kMarkNow;
 }
 
 void LinuxFramePacer::Remove(VideoOutput* output) {
+  std::lock_guard<std::mutex> lock(mutex_);
   pacer_.Remove(reinterpret_cast<FramePacerSource>(output));
 }
 
 void LinuxFramePacer::SetEnabled(bool enabled) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (stopping_) {
+    return;
+  }
+  if (enabled && !thread_.joinable()) {
+    thread_ = std::thread(&LinuxFramePacer::Run, this);
+  }
   video_output_mark_sources(pacer_.SetEnabled(enabled));
 }
 
-void LinuxFramePacer::Stop() {
-  pacer_.SetEnabled(false);
-  pacer_.Locked([this] {
-    if (timer_ != 0) {
-      g_source_remove(timer_);
-      timer_ = 0;
+void LinuxFramePacer::Run() {
+  std::unique_lock<std::mutex> lock(mutex_);
+  while (!stopping_) {
+    if (deadline_us_ == kNoDeadline) {
+      wake_.wait(lock);
+      continue;
     }
-  });
+    const int64_t remaining_us = deadline_us_ - g_get_monotonic_time();
+    if (remaining_us > 0) {
+      wake_.wait_for(lock, std::chrono::microseconds(remaining_us));
+      continue;
+    }
+    deadline_us_ = kNoDeadline;
+    video_output_mark_sources(pacer_.OnTimer(g_get_monotonic_time()));
+  }
 }
 
 static void video_output_dispose(GObject* object) {

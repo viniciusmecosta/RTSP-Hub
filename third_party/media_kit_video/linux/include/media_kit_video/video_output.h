@@ -12,7 +12,10 @@
 #include <flutter_linux/flutter_linux.h>
 #include <epoxy/egl.h>
 
+#include <condition_variable>
 #include <memory>
+#include <mutex>
+#include <thread>
 
 #include "../../../common/cpp/frame_pacer.h"
 #include "../../video_output_diagnostics.h"
@@ -64,10 +67,16 @@ class LinuxFramePacer {
   void Stop();
 
  private:
-  static gboolean OnTimeout(gpointer data);
+  static constexpr int64_t kNoDeadline = -1;
 
-  SharedFramePacer pacer_;
-  guint timer_ = 0;
+  void Run();
+
+  std::mutex mutex_;
+  std::condition_variable wake_;
+  std::thread thread_;
+  FramePacer pacer_;
+  int64_t deadline_us_ = kNoDeadline;
+  bool stopping_ = false;
 };
 
 /**
