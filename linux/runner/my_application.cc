@@ -1,5 +1,9 @@
 #include "my_application.h"
 
+#include <stdio.h>
+#include <stdlib.h>
+#include <unistd.h>
+
 #include <flutter_linux/flutter_linux.h>
 #ifdef GDK_WINDOWING_X11
 #include <gdk/gdkx.h>
@@ -126,6 +130,8 @@ static void my_application_shutdown(GApplication* application) {
   // Perform any actions required at application shutdown.
 
   G_APPLICATION_CLASS(my_application_parent_class)->shutdown(application);
+  fflush(nullptr);
+  _exit(EXIT_SUCCESS);
 }
 
 // Implements GObject::dispose.
