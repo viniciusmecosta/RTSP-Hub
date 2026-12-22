@@ -106,7 +106,7 @@ class FramePacer {
     if (active < 2) {
       return 0;
     }
-    const int64_t period_us = shortest_us * 9 / 10;
+    const int64_t period_us = shortest_us * 3 / 4;
     return period_us > kMaxPeriodUs ? kMaxPeriodUs : period_us;
   }
 
