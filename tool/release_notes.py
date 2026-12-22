@@ -64,6 +64,8 @@ def render_release_notes(tag, subjects, version):
         f'`RTSP-Hub-{version}-android-armeabi-v7a.apk`, '
         f'`RTSP-Hub-{version}-android-arm64-v8a.apk`, '
         f'`RTSP-Hub-{version}-android-x86_64.apk`',
+        '  - Instalações até a 0.3.0 usavam outra assinatura: exporte o backup no aplicativo e '
+        'desinstale antes de instalar esta versão.',
         f'- **Linux (x64):** `rtsp-hub_{version}_amd64.deb` (Ubuntu/Debian) ou '
         f'`RTSP-Hub-{version}-linux-x64.tar.xz` (portátil)',
         f'- **Windows (x64):** `RTSP-Hub-Setup-{version}-x64.exe` (instalador) ou '
