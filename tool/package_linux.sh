@@ -28,6 +28,9 @@ read -r -a dart_defines <<< "${RTSP_DART_DEFINES:-}"
 for dart_define in "${dart_defines[@]}"; do
   build_args+=("--dart-define=$dart_define")
 done
+if [[ -n "${RTSP_SYMBOLS_DIR:-}" ]]; then
+  build_args+=("--split-debug-info=$RTSP_SYMBOLS_DIR")
+fi
 RTSP_FFI="$rtsp_ffi" flutter build linux "${build_args[@]}"
 bundle="$PWD/build/linux/x64/release/bundle"
 ffi_library="$bundle/lib/librtsp_ffi.so"
@@ -52,7 +55,7 @@ if [[ -z "$mpv_path" || ! -f "$mpv_path" ]]; then
 fi
 
 stage="$PWD/build/rtsp-hub-linux-x64"
-output="$PWD/dist/rtsp-hub-linux-x64.tar.gz"
+output="$PWD/dist/rtsp-hub-linux-x64.tar.xz"
 rm -rf "$stage"
 mkdir -p "$stage/lib" "$(dirname "$output")"
 cp -a "$bundle/." "$stage/"
@@ -91,5 +94,5 @@ unset GDK_PIXBUF_MODULE_FILE GDK_PIXBUF_MODULEDIR
 exec "$APP_DIR/rtsp_hub" "$@"
 LAUNCHER
 chmod +x "$stage/RTSPHub"
-tar -C "$PWD/build" -czf "$output" "$(basename "$stage")"
+XZ_OPT="-T0 -6" tar --owner=0 --group=0 --numeric-owner -C "$PWD/build" -cJf "$output" "$(basename "$stage")"
 printf 'Pacote pronto: %s\n' "$output"
