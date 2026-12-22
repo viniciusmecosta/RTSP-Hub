@@ -35,7 +35,7 @@ struct _VideoOutput {
   TextureUpdateCallback texture_update_callback;
   gpointer texture_update_callback_context;
   FlTextureRegistrar* texture_registrar;
-  gboolean destroyed;
+  std::atomic<bool> destroyed;
   std::shared_ptr<VideoOutputDiagnostics>* diagnostics;
   std::shared_ptr<LinuxFramePacer>* pacer;
 };
@@ -124,7 +124,7 @@ void LinuxFramePacer::Run() {
 
 static void video_output_dispose(GObject* object) {
   VideoOutput* self = VIDEO_OUTPUT(object);
-  self->destroyed = TRUE;
+  self->destroyed = true;
   
   // Make sure that no more callbacks are invoked from mpv.
   if (self->render_context) {
@@ -206,6 +206,7 @@ static void video_output_finalize(GObject* object) {
   self->diagnostics = nullptr;
   delete self->pacer;
   self->pacer = nullptr;
+  g_clear_object(&self->texture_registrar);
   G_OBJECT_CLASS(video_output_parent_class)->finalize(object);
 }
 
@@ -228,7 +229,7 @@ static void video_output_init(VideoOutput* self) {
   self->texture_update_callback = NULL;
   self->texture_update_callback_context = NULL;
   self->texture_registrar = NULL;
-  self->destroyed = FALSE;
+  new (&self->destroyed) std::atomic<bool>(false);
   self->diagnostics = nullptr;
   self->pacer = nullptr;
   g_mutex_init(&self->mutex);
@@ -269,7 +270,8 @@ VideoOutput* video_output_new(
   if (pacer) {
     self->pacer = new std::shared_ptr<LinuxFramePacer>(std::move(pacer));
   }
-  self->texture_registrar = texture_registrar;
+  self->texture_registrar =
+      FL_TEXTURE_REGISTRAR(g_object_ref(texture_registrar));
   self->handle = (mpv_handle*)handle;
   self->fixed_size.store(
       PackVideoOutputSize({configuration.width, configuration.height}),
