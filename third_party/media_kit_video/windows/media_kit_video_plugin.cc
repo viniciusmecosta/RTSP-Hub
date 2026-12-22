@@ -112,6 +112,15 @@ void MediaKitVideoPlugin::HandleMethodCall(
   } else if (method_call.method_name() == "VideoOutputManager.ReadDiagnostics") {
     result->Success(flutter::EncodableValue(
         video_output_manager_->ReadDiagnostics()));
+  } else if (method_call.method_name() ==
+             "VideoOutputManager.SetFramePacing") {
+    const auto* enabled = std::get_if<bool>(method_call.arguments());
+    if (!enabled) {
+      result->Error("invalid_argument");
+      return;
+    }
+    video_output_manager_->SetFramePacing(*enabled);
+    result->Success();
   } else if (method_call.method_name() == "VideoOutputManager.SetQueueMode") {
     const auto* mode = std::get_if<std::string>(method_call.arguments());
     if (!mode) {
