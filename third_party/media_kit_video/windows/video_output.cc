@@ -53,7 +53,9 @@ void WindowsFramePacer::Remove(FramePacerSource source) {
 }
 
 void WindowsFramePacer::SetEnabled(bool enabled) {
-  Deliver(pacer_.SetEnabled(enabled && timer_ != nullptr));
+  const bool active = enabled && timer_ != nullptr;
+  enabled_.store(active, std::memory_order_release);
+  Deliver(pacer_.SetEnabled(active));
 }
 
 void CALLBACK WindowsFramePacer::OnTimer(PTP_CALLBACK_INSTANCE,
@@ -495,6 +497,10 @@ void VideoOutput::Render(VideoOutputDiagnostics* diagnostics) {
 }
 
 void VideoOutput::PresentFrame() {
+  if (!frame_pacer_->enabled()) {
+    MarkFrameAvailable();
+    return;
+  }
   std::weak_ptr<CallbackState> state = callbacks_;
   if (frame_pacer_->OnFrame(
           reinterpret_cast<FramePacerSource>(callbacks_.get()), [state] {

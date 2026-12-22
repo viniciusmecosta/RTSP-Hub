@@ -62,6 +62,7 @@ class WindowsFramePacer {
   WindowsFramePacer(const WindowsFramePacer&) = delete;
   WindowsFramePacer& operator=(const WindowsFramePacer&) = delete;
 
+  bool enabled() const { return enabled_.load(std::memory_order_acquire); }
   bool OnFrame(FramePacerSource source, std::function<void()> deliver);
   void Remove(FramePacerSource source);
   void SetEnabled(bool enabled);
@@ -77,6 +78,7 @@ class WindowsFramePacer {
   std::mutex targets_mutex_;
   std::unordered_map<FramePacerSource, std::function<void()>> targets_;
   PTP_TIMER timer_ = nullptr;
+  std::atomic<bool> enabled_{false};
 };
 
 class VideoOutput {
