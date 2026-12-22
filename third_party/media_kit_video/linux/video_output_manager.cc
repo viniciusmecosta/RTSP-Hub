@@ -39,6 +39,7 @@ struct _VideoOutputManager {
   FlView* view;
   Registry* diagnostics;
   FlValue* last_diagnostics;
+  std::shared_ptr<LinuxFramePacer>* pacer;
 };
 
 G_DEFINE_TYPE(VideoOutputManager, video_output_manager, G_TYPE_OBJECT)
@@ -48,12 +49,17 @@ static void video_output_manager_init(VideoOutputManager* self) {
                                               nullptr, g_object_unref);
   self->diagnostics = new Registry(&MonotonicMicros);
   self->last_diagnostics = nullptr;
+  self->pacer = new std::shared_ptr<LinuxFramePacer>(
+      std::make_shared<LinuxFramePacer>());
 }
 
 static void video_output_manager_dispose(GObject* object) {
   VideoOutputManager* self = VIDEO_OUTPUT_MANAGER(object);
   g_hash_table_unref(self->video_outputs);
   self->video_outputs = nullptr;
+  (*self->pacer)->Stop();
+  delete self->pacer;
+  self->pacer = nullptr;
   delete self->diagnostics;
   self->diagnostics = nullptr;
   g_clear_pointer(&self->last_diagnostics, fl_value_unref);
@@ -82,7 +88,7 @@ void video_output_manager_create(VideoOutputManager* self,
   if (!g_hash_table_contains(self->video_outputs, GINT_TO_POINTER(handle))) {
     g_autoptr(VideoOutput) video_output =
         video_output_new(self->texture_registrar, self->view, handle,
-                         configuration, self->diagnostics->Add());
+                         configuration, self->diagnostics->Add(), *self->pacer);
     video_output_set_texture_update_callback(
         video_output, texture_update_callback, texture_update_callback_context);
     g_hash_table_insert(self->video_outputs, GINT_TO_POINTER(handle),
@@ -185,6 +191,11 @@ static FlValue* encode_manager(const VideoDiagnosticsShared& shared) {
 void video_output_manager_set_diagnostics(VideoOutputManager* self,
                                           gboolean enabled) {
   self->diagnostics->SetEnabled(enabled);
+}
+
+void video_output_manager_set_frame_pacing(VideoOutputManager* self,
+                                           gboolean enabled) {
+  (*self->pacer)->SetEnabled(enabled);
 }
 
 FlValue* video_output_manager_read_diagnostics(VideoOutputManager* self) {

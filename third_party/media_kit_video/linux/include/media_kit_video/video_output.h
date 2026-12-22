@@ -14,6 +14,7 @@
 
 #include <memory>
 
+#include "../../../common/cpp/frame_pacer.h"
 #include "../../video_output_diagnostics.h"
 
 #include "mpv/client.h"
@@ -50,6 +51,25 @@ G_DECLARE_FINAL_TYPE(VideoOutput,
 #define VIDEO_OUTPUT(obj) \
   (G_TYPE_CHECK_INSTANCE_CAST((obj), video_output_get_type(), VideoOutput))
 
+class LinuxFramePacer {
+ public:
+  LinuxFramePacer() = default;
+  ~LinuxFramePacer() { Stop(); }
+  LinuxFramePacer(const LinuxFramePacer&) = delete;
+  LinuxFramePacer& operator=(const LinuxFramePacer&) = delete;
+
+  bool OnFrame(VideoOutput* output);
+  void Remove(VideoOutput* output);
+  void SetEnabled(bool enabled);
+  void Stop();
+
+ private:
+  static gboolean OnTimeout(gpointer data);
+
+  SharedFramePacer pacer_;
+  guint timer_ = 0;
+};
+
 /**
  * @brief Creates a new |VideoOutput| instance for given |handle|.
  *
@@ -67,7 +87,8 @@ VideoOutput* video_output_new(
     FlView* view,
     gint64 handle,
     VideoOutputConfiguration configuration,
-    std::shared_ptr<VideoOutputDiagnostics> diagnostics = nullptr);
+    std::shared_ptr<VideoOutputDiagnostics> diagnostics = nullptr,
+    std::shared_ptr<class LinuxFramePacer> pacer = nullptr);
 
 /**
  * @brief Sets the callback invoked when the texture ID updates i.e. video

@@ -146,6 +146,18 @@ static void media_kit_video_plugin_handle_method_call(
       response = FL_METHOD_RESPONSE(fl_method_error_response_new(
           "invalid_argument", "Expected a boolean.", NULL));
     }
+  } else if (g_strcmp0(method, "VideoOutputManager.SetFramePacing") == 0) {
+    FlValue* arguments = fl_method_call_get_args(method_call);
+    if (arguments != NULL &&
+        fl_value_get_type(arguments) == FL_VALUE_TYPE_BOOL) {
+      video_output_manager_set_frame_pacing(self->video_output_manager,
+                                            fl_value_get_bool(arguments));
+      response = FL_METHOD_RESPONSE(
+          fl_method_success_response_new(fl_value_new_null()));
+    } else {
+      response = FL_METHOD_RESPONSE(fl_method_error_response_new(
+          "invalid_argument", "Expected a boolean.", NULL));
+    }
   } else if (g_strcmp0(method, "VideoOutputManager.ReadDiagnostics") == 0) {
     g_autoptr(FlValue) rows =
         video_output_manager_read_diagnostics(self->video_output_manager);

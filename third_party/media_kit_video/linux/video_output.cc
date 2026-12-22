@@ -36,9 +36,68 @@ struct _VideoOutput {
   FlTextureRegistrar* texture_registrar;
   gboolean destroyed;
   std::shared_ptr<VideoOutputDiagnostics>* diagnostics;
+  std::shared_ptr<LinuxFramePacer>* pacer;
 };
 
 G_DEFINE_TYPE(VideoOutput, video_output, G_TYPE_OBJECT)
+
+static void video_output_mark_frame_available(VideoOutput* self) {
+  if (self->destroyed) {
+    return;
+  }
+  FlTexture* texture = self->texture_gl ? FL_TEXTURE(self->texture_gl)
+                                        : FL_TEXTURE(self->texture_sw);
+  fl_texture_registrar_mark_texture_frame_available(self->texture_registrar,
+                                                    texture);
+}
+
+static void video_output_present(VideoOutput* self) {
+  if (!self->pacer || (*self->pacer)->OnFrame(self)) {
+    video_output_mark_frame_available(self);
+  }
+}
+
+static void video_output_mark_sources(
+    const std::vector<FramePacerSource>& sources) {
+  for (FramePacerSource source : sources) {
+    video_output_mark_frame_available(reinterpret_cast<VideoOutput*>(source));
+  }
+}
+
+bool LinuxFramePacer::OnFrame(VideoOutput* output) {
+  return pacer_.OnFrame(
+      reinterpret_cast<FramePacerSource>(output), g_get_monotonic_time(),
+      [this](int64_t delay_us) {
+        timer_ = g_timeout_add_full(
+            G_PRIORITY_HIGH, static_cast<guint>((delay_us + 999) / 1000),
+            &LinuxFramePacer::OnTimeout, this, nullptr);
+      });
+}
+
+gboolean LinuxFramePacer::OnTimeout(gpointer data) {
+  LinuxFramePacer* self = static_cast<LinuxFramePacer*>(data);
+  video_output_mark_sources(self->pacer_.OnTimer(
+      g_get_monotonic_time(), [self] { self->timer_ = 0; }));
+  return G_SOURCE_REMOVE;
+}
+
+void LinuxFramePacer::Remove(VideoOutput* output) {
+  pacer_.Remove(reinterpret_cast<FramePacerSource>(output));
+}
+
+void LinuxFramePacer::SetEnabled(bool enabled) {
+  video_output_mark_sources(pacer_.SetEnabled(enabled));
+}
+
+void LinuxFramePacer::Stop() {
+  pacer_.SetEnabled(false);
+  pacer_.Locked([this] {
+    if (timer_ != 0) {
+      g_source_remove(timer_);
+      timer_ = 0;
+    }
+  });
+}
 
 static void video_output_dispose(GObject* object) {
   VideoOutput* self = VIDEO_OUTPUT(object);
@@ -47,6 +106,9 @@ static void video_output_dispose(GObject* object) {
   // Make sure that no more callbacks are invoked from mpv.
   if (self->render_context) {
     mpv_render_context_set_update_callback(self->render_context, NULL, NULL);
+  }
+  if (self->pacer) {
+    (*self->pacer)->Remove(self);
   }
 
   // H/W
@@ -119,6 +181,8 @@ static void video_output_finalize(GObject* object) {
   VideoOutput* self = VIDEO_OUTPUT(object);
   delete self->diagnostics;
   self->diagnostics = nullptr;
+  delete self->pacer;
+  self->pacer = nullptr;
   G_OBJECT_CLASS(video_output_parent_class)->finalize(object);
 }
 
@@ -143,6 +207,7 @@ static void video_output_init(VideoOutput* self) {
   self->texture_registrar = NULL;
   self->destroyed = FALSE;
   self->diagnostics = nullptr;
+  self->pacer = nullptr;
   g_mutex_init(&self->mutex);
 }
 
@@ -171,11 +236,15 @@ VideoOutput* video_output_new(
     FlView* view,
     gint64 handle,
     VideoOutputConfiguration configuration,
-    std::shared_ptr<VideoOutputDiagnostics> diagnostics) {
+    std::shared_ptr<VideoOutputDiagnostics> diagnostics,
+    std::shared_ptr<LinuxFramePacer> pacer) {
   VideoOutput* self = VIDEO_OUTPUT(g_object_new(video_output_get_type(), NULL));
   if (diagnostics) {
     self->diagnostics =
         new std::shared_ptr<VideoOutputDiagnostics>(std::move(diagnostics));
+  }
+  if (pacer) {
+    self->pacer = new std::shared_ptr<LinuxFramePacer>(std::move(pacer));
   }
   self->texture_registrar = texture_registrar;
   self->handle = (mpv_handle*)handle;
@@ -317,8 +386,7 @@ VideoOutput* video_output_new(
                       if (self->diagnostics) {
                         (*self->diagnostics)->UpdateCallback();
                       }
-                      fl_texture_registrar_mark_texture_frame_available(
-                          self->texture_registrar, FL_TEXTURE(self->texture_gl));
+                      video_output_present(self);
                     },
                     self);
                 hardware_acceleration_supported = TRUE;
@@ -390,6 +458,7 @@ VideoOutput* video_output_new(
                       return FALSE;
                     }
                     g_mutex_lock(&self->mutex);
+                    bool rendered = false;
                     PopulateTrace trace;
                     if (self->diagnostics) {
                       trace = (*self->diagnostics)->BeginPopulate();
@@ -410,12 +479,13 @@ VideoOutput* video_output_new(
                       int64_t render_mark = trace.Mark();
                       mpv_render_context_render(self->render_context, params);
                       trace.RenderDone(render_mark);
-                      fl_texture_registrar_mark_texture_frame_available(
-                          self->texture_registrar,
-                          FL_TEXTURE(self->texture_sw));
+                      rendered = true;
                     }
                     trace.End();
                     g_mutex_unlock(&self->mutex);
+                    if (rendered) {
+                      video_output_present(self);
+                    }
                     return FALSE;
                   },
                   data);
