@@ -17,6 +17,7 @@ class EngineFlags {
     this.adaptive = true,
     this.openCap = true,
     this.deferThumbnails = true,
+    this.framePacing,
   });
 
   factory EngineFlags.parse({
@@ -26,15 +27,17 @@ class EngineFlags {
     String adaptive = '',
     String openCap = '',
     String deferThumbnails = '',
+    String framePacing = '',
   }) {
     const defaults = EngineFlags();
     T pick<T extends Enum>(List<T> values, String raw, T fallback) =>
         values.asNameMap()[raw.trim().toLowerCase()] ?? fallback;
-    bool flag(String raw, bool fallback) => switch (raw.trim().toLowerCase()) {
+    bool? choice(String raw) => switch (raw.trim().toLowerCase()) {
       'true' => true,
       'false' => false,
-      _ => fallback,
+      _ => null,
     };
+    bool flag(String raw, bool fallback) => choice(raw) ?? fallback;
     return EngineFlags(
       texture: pick(TextureMode.values, texture, defaults.texture),
       windowsQueue: pick(
@@ -46,6 +49,7 @@ class EngineFlags {
       adaptive: flag(adaptive, defaults.adaptive),
       openCap: flag(openCap, defaults.openCap),
       deferThumbnails: flag(deferThumbnails, defaults.deferThumbnails),
+      framePacing: choice(framePacing),
     );
   }
 
@@ -56,6 +60,7 @@ class EngineFlags {
     adaptive: false,
     openCap: false,
     deferThumbnails: false,
+    framePacing: false,
   );
 
   static EngineFlags current = EngineFlags.parse(
@@ -65,6 +70,7 @@ class EngineFlags {
     adaptive: const String.fromEnvironment('RTSP_ADAPTIVE'),
     openCap: const String.fromEnvironment('RTSP_OPEN_CAP'),
     deferThumbnails: const String.fromEnvironment('RTSP_THUMB_DEFER'),
+    framePacing: const String.fromEnvironment('RTSP_FRAME_PACING'),
   );
 
   final TextureMode texture;
@@ -73,6 +79,7 @@ class EngineFlags {
   final bool adaptive;
   final bool openCap;
   final bool deferThumbnails;
+  final bool? framePacing;
 
   EngineFlags copyWith({
     TextureMode? texture,
@@ -81,6 +88,7 @@ class EngineFlags {
     bool? adaptive,
     bool? openCap,
     bool? deferThumbnails,
+    bool? framePacing,
   }) => EngineFlags(
     texture: texture ?? this.texture,
     windowsQueue: windowsQueue ?? this.windowsQueue,
@@ -88,7 +96,14 @@ class EngineFlags {
     adaptive: adaptive ?? this.adaptive,
     openCap: openCap ?? this.openCap,
     deferThumbnails: deferThumbnails ?? this.deferThumbnails,
+    framePacing: framePacing ?? this.framePacing,
   );
+
+  bool framePacingOn(TargetPlatform platform) => switch (platform) {
+    TargetPlatform.linux => framePacing ?? true,
+    TargetPlatform.windows => framePacing ?? false,
+    _ => false,
+  };
 
   bool sizesTexturesOn(String operatingSystem) => switch (texture) {
     TextureMode.legacy => operatingSystem == 'linux',
@@ -107,7 +122,8 @@ class EngineFlags {
       other.engine == engine &&
       other.adaptive == adaptive &&
       other.openCap == openCap &&
-      other.deferThumbnails == deferThumbnails;
+      other.deferThumbnails == deferThumbnails &&
+      other.framePacing == framePacing;
 
   @override
   int get hashCode => Object.hash(
@@ -117,5 +133,6 @@ class EngineFlags {
     adaptive,
     openCap,
     deferThumbnails,
+    framePacing,
   );
 }

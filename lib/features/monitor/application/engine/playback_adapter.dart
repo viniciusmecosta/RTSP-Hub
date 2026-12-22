@@ -10,6 +10,7 @@ import '../../domain/rtsp_live_tuning.dart';
 import '../../domain/rtsp_render_size.dart';
 import '../diagnostics/session_metrics.dart';
 import '../rtsp_decode_budget.dart';
+import 'frame_pacing.dart';
 import 'legacy_player_factory.dart';
 import 'native_player_properties.dart';
 import 'windows_video_queue.dart';
@@ -83,10 +84,12 @@ class LegacyPlaybackAdapter implements PlaybackAdapter {
     this.timeout = const Duration(seconds: 8),
     required int bufferSize,
     WindowsVideoQueue? windowsQueue,
+    FramePacing? framePacing,
     this.diagnostics = SessionDiagnosticsFlag.enabled,
     this.propertyReader,
     Map<String, String>? decodeOverrides,
   }) : _windowsQueue = windowsQueue ?? WindowsVideoQueue.current,
+       _framePacing = framePacing ?? FramePacing.current,
        _decodeOverridesForSession = decodeOverrides ?? _decodeOverrides,
        player = factory.createPlayer(
          PlayerConfiguration(
@@ -105,6 +108,7 @@ class LegacyPlaybackAdapter implements PlaybackAdapter {
   final Map<String, String> _decodeOverridesForSession;
   MpvOptionsSnapshot? _mpvOptions;
   final WindowsVideoQueue _windowsQueue;
+  final FramePacing _framePacing;
   final _released = Completer<void>();
   @override
   final Player player;
@@ -206,6 +210,10 @@ class LegacyPlaybackAdapter implements PlaybackAdapter {
     if (backend != null && isNativePlayerBackend(backend)) {
       if (WindowsVideoQueue.supported) {
         await _windowsQueue.ensureConfigured();
+        if (_closing != null) return;
+      }
+      if (_framePacing.enabled) {
+        await _framePacing.ensureConfigured();
         if (_closing != null) return;
       }
       final tuning = {

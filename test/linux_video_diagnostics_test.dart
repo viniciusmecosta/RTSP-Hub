@@ -570,6 +570,7 @@ void main() {
     expect(flags['adaptive'], false);
     expect(flags['recovery_applied'], false);
     expect(flags['adaptive_override'], false);
+    expect(flags['frame_pacing'], true);
     metrics.dispose();
     final again = start();
     expect(kind('engine_flags'), hasLength(1));
@@ -584,6 +585,7 @@ void main() {
     expect(emergency['adaptive'], false);
     expect(emergency['recovery_applied'], true);
     expect(emergency['adaptive_override'], 'unavailable');
+    expect(emergency['frame_pacing'], false);
     legacy.dispose();
   });
 

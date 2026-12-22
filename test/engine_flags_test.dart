@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:rtsp_hub/features/monitor/application/engine/engine_flags.dart';
 
@@ -38,6 +39,32 @@ void main() {
     );
     expect(EngineFlags.parse(deferThumbnails: ' True').deferThumbnails, isTrue);
     expect(EngineFlags.parse(deferThumbnails: '0').deferThumbnails, isTrue);
+  });
+
+  test('frame pacing follows the platform default unless set', () {
+    bool on(EngineFlags flags, TargetPlatform platform) =>
+        flags.framePacingOn(platform);
+    final absent = EngineFlags.parse(framePacing: 'nao');
+    expect(absent, const EngineFlags());
+    expect(on(absent, TargetPlatform.linux), isTrue);
+    expect(on(absent, TargetPlatform.windows), isFalse);
+    final enabled = EngineFlags.parse(framePacing: ' TRUE ');
+    final disabled = EngineFlags.parse(framePacing: 'false');
+    for (final platform in [TargetPlatform.linux, TargetPlatform.windows]) {
+      expect(on(enabled, platform), isTrue, reason: platform.name);
+      expect(on(disabled, platform), isFalse, reason: platform.name);
+      expect(on(EngineFlags.emergencyLegacy, platform), isFalse);
+    }
+    for (final platform in [
+      TargetPlatform.android,
+      TargetPlatform.iOS,
+      TargetPlatform.macOS,
+      TargetPlatform.fuchsia,
+    ]) {
+      expect(on(enabled, platform), isFalse, reason: platform.name);
+    }
+    expect(enabled, isNot(const EngineFlags()));
+    expect(const EngineFlags().copyWith(framePacing: false), disabled);
   });
 
   test('tolerates case and surrounding spaces', () {

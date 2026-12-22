@@ -396,6 +396,7 @@ class SessionMetrics {
       'texture': flags.texture.name,
       'open_cap': flags.openCap,
       'defer_thumbnails': flags.deferThumbnails,
+      'frame_pacing': !kIsWeb && flags.framePacingOn(defaultTargetPlatform),
       'recovery_applied': recovery.appliedAtLaunch,
       'adaptive_override':
           recovery.adaptiveAtLaunch ?? const MetricUnavailable<bool>().encoded,
