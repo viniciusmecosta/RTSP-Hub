@@ -8,6 +8,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from perf_schema import SCHEMA_VERSION, ensure_external_directory, normalize_sample, percentile
 
 COMPATIBILITY_KEYS = ('scenario', 'platform', 'machine', 'decoder', 'input_w', 'input_h', 'profile', 'fps_nominal')
+OPTIONAL_COMPATIBILITY_KEYS = ('adaptive', 'renderer')
+DELTA_COUNTER_FIELDS = ('drops_decode', 'drops_render')
 COUNTER_FIELDS = ('drops_decode', 'drops_render', 'reconnects')
 PROCESS_FIELDS = ('cpu_pct', 'rss_mib', 'threads')
 SESSION_FIELDS = ('queue_ms', 'fps_presented')
@@ -48,6 +50,22 @@ def load_samples(path):
         samples.append(sample)
     samples.sort(key=lambda item: item['t_ms'])
     return samples, {'invalid_lines': invalid, 'duplicates': duplicates, 'out_of_order': out_of_order}
+
+
+def delta_counter_total(samples, field):
+    total = 0
+    observed = False
+    resets = 0
+    for sample in samples:
+        value = sample[field]
+        if value is None:
+            continue
+        observed = True
+        if value < 0:
+            resets += 1
+            continue
+        total += value
+    return (total if observed else None), resets
 
 
 def counter_total(samples, field):
@@ -109,7 +127,8 @@ def summarize_samples(samples, warmup_seconds=DEFAULT_WARMUP_SECONDS):
     counters = {}
     resets = 0
     for field in COUNTER_FIELDS:
-        totals = [counter_total(group, field) for group in sessions.values()]
+        aggregator = delta_counter_total if field in DELTA_COUNTER_FIELDS else counter_total
+        totals = [aggregator(group, field) for group in sessions.values()]
         observed = [total for total, _ in totals if total is not None]
         counters[field] = sum(observed) if observed else None
         resets += sum(count for _, count in totals)
@@ -137,9 +156,17 @@ def load_run(path, warmup_seconds=DEFAULT_WARMUP_SECONDS):
     return {'manifest': manifest, 'summary': summary}
 
 
+def present_optional_keys(runs):
+    return tuple(
+        key for key in OPTIONAL_COMPATIBILITY_KEYS
+        if any(run['manifest'].get(key) is not None for run in runs)
+    )
+
+
 def check_compatibility(runs):
+    keys = COMPATIBILITY_KEYS + present_optional_keys(runs)
     differing = [
-        key for key in COMPATIBILITY_KEYS
+        key for key in keys
         if len({json.dumps(run['manifest'].get(key)) for run in runs}) > 1
     ]
     if differing:
@@ -211,10 +238,11 @@ def compare_runs(base_runs, candidate_runs):
         raise ValueError('Cada lado precisa do mesmo número de execuções, pelo menos uma.')
     check_compatibility(base_runs + candidate_runs)
     blocked = 'quality_changed' if quality_confounded(base_runs, candidate_runs) else None
+    compatibility_keys = COMPATIBILITY_KEYS + present_optional_keys(base_runs + candidate_runs)
     comparison = {
         'schema_version': SCHEMA_VERSION,
         'pairs': len(base_runs),
-        'compatibility': {key: base_runs[0]['manifest'].get(key) for key in COMPATIBILITY_KEYS},
+        'compatibility': {key: base_runs[0]['manifest'].get(key) for key in compatibility_keys},
         'base': {'variants': sorted({str(run['manifest'].get('variant')) for run in base_runs}), 'shas': [run['manifest'].get('sha') for run in base_runs]},
         'candidate': {'variants': sorted({str(run['manifest'].get('variant')) for run in candidate_runs}), 'shas': [run['manifest'].get('sha') for run in candidate_runs]},
         'quality_confounded': blocked is not None,

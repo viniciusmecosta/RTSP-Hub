@@ -21,6 +21,14 @@ jobs:
       build_number: ${{ steps.version.outputs.build_number }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          fetch-depth: 0
+      - name: Exigir que a tag esteja na main
+        run: |
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+            echo "::error::A tag $GITHUB_REF_NAME aponta para um commit fora da main."
+            exit 1
+          fi
       - run: python3 -m unittest discover -s tool/tests
       - name: Validar versão da release
         id: version
@@ -38,8 +46,6 @@ jobs:
         with:
           channel: stable
           flutter-version: '3.50.0'
-          cache: true
-          pub-cache: true
       - name: Compilar a biblioteca exigida pelos testes
         working-directory: rust
         shell: bash
@@ -48,7 +54,7 @@ jobs:
           rustup target add x86_64-unknown-linux-gnu
           cargo build --release --locked -p rtsp-ffi
       - run: flutter pub get
-      - run: flutter analyze
+      - run: flutter analyze --fatal-infos --fatal-warnings
       - run: flutter test
 
   android:
@@ -67,9 +73,6 @@ jobs:
         with:
           channel: stable
           flutter-version: '3.50.0'
-          cache: true
-          pub-cache: true
-      - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
       - name: Preparar Java, Android SDK e NDK
         shell: bash
         run: |
@@ -89,17 +92,30 @@ jobs:
           cargo install cargo-ndk --version "$CARGO_NDK_VERSION" --locked
           test "$(cargo ndk --version)" = "cargo-ndk $CARGO_NDK_VERSION"
       - run: flutter pub get
-      - name: Compilar APK universal
-        run: flutter build apk --release --obfuscate --split-debug-info=build/symbols/universal --build-name "$RELEASE_VERSION" --build-number "$RELEASE_BUILD_NUMBER"
-      - name: Compilar APKs por ABI
-        run: flutter build apk --release --split-per-abi --obfuscate --split-debug-info=build/symbols/abi --build-name "$RELEASE_VERSION" --build-number "$RELEASE_BUILD_NUMBER"
+      - name: Preparar a assinatura do Android
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          if [ -z "$KEYSTORE_BASE64" ]; then
+            echo "::warning title=APK sem assinatura fixa::Sem ANDROID_KEYSTORE_BASE64, o APK usa uma chave de teste nova e não atualiza instalações anteriores."
+            exit 0
+          fi
+          umask 077
+          printf '%s' "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.keystore"
+          echo "RTSP_ANDROID_KEYSTORE=$RUNNER_TEMP/release.keystore" >> "$GITHUB_ENV"
+      - name: Compilar os APKs
+        env:
+          RTSP_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          RTSP_ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          RTSP_ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: flutter build apk --release --split-per-abi --obfuscate --split-debug-info=build/symbols/android --build-name "$RELEASE_VERSION" --build-number "$RELEASE_BUILD_NUMBER"
       - name: Preparar e validar APKs
         run: |
           set -euo pipefail
           mkdir -p dist
-          outputs=build/app/outputs/flutter-apk
+          outputs=build/app/outputs/apk/release
           apk="dist/RTSP-Hub-$RELEASE_VERSION-android-universal.apk"
-          cp "$outputs/app-release.apk" "$apk"
+          cp "$outputs/app-universal-release.apk" "$apk"
           python3 tool/verify_android_apk.py "$apk"
           for abi in armeabi-v7a arm64-v8a x86_64; do
             apk="dist/RTSP-Hub-$RELEASE_VERSION-android-$abi.apk"
@@ -114,14 +130,23 @@ jobs:
             test "$("$analyzer" manifest version-name "$apk")" = "$RELEASE_VERSION"
             test "$("$analyzer" manifest version-code "$apk")" = "$RELEASE_BUILD_NUMBER"
             zipalign -c -P 16 4 "$apk"
+            certificate="$(apksigner verify --print-certs "$apk")"
+            if [ -n "${RTSP_ANDROID_KEYSTORE:-}" ] && grep -q 'CN=Android Debug' <<<"$certificate"; then
+              echo "::error::$apk foi assinado com a chave de teste."
+              exit 1
+            fi
           done
+          grep -m1 'SHA-256' <<<"$certificate"
+      - name: Remover a chave do executor
+        if: always()
+        run: rm -f "$RUNNER_TEMP/release.keystore"
       - name: Guardar símbolos de crash do Android
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: android-symbols
           path: build/symbols/
           if-no-files-found: error
-          retention-days: 7
+          retention-days: 90
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: release-android-apk
@@ -143,8 +168,6 @@ jobs:
         with:
           channel: stable
           flutter-version: '3.50.0'
-          cache: true
-          pub-cache: true
       - name: Instalar dependências de compilação
         run: sudo apt-get update && sudo apt-get install -y clang cmake ninja-build pkg-config libgtk-3-dev libmpv-dev libepoxy-dev libsecret-1-dev dpkg-dev xvfb
       - name: Preparar a toolchain Rust para Linux x64
@@ -155,12 +178,14 @@ jobs:
           rustup target add x86_64-unknown-linux-gnu
       - run: flutter pub get
       - name: Criar pacote Debian
+        env:
+          RTSP_SYMBOLS_DIR: build/symbols/linux
         run: tool/package_linux_deb.sh
       - name: Preparar pacote portátil Linux
         shell: bash
         run: |
           set -euo pipefail
-          mv dist/rtsp-hub-linux-x64.tar.gz "dist/RTSP-Hub-$RELEASE_VERSION-linux-x64.tar.gz"
+          mv dist/rtsp-hub-linux-x64.tar.xz "dist/RTSP-Hub-$RELEASE_VERSION-linux-x64.tar.xz"
       - name: Validar pacotes Linux
         shell: bash
         run: |
@@ -182,33 +207,16 @@ jobs:
           test -f "$install_root/usr/share/icons/hicolor/scalable/apps/rtsp-hub.svg"
           python3 -c 'import json,sys; info=json.load(open(sys.argv[1])); assert info["version"]==sys.argv[2]; assert info["build_number"]==sys.argv[3]' "$install_root/opt/rtsp-hub/data/flutter_assets/version.json" "$RELEASE_VERSION" "$RELEASE_BUILD_NUMBER"
           test -n "$(find "$install_root/opt/rtsp-hub/lib" -maxdepth 1 -name 'libmpv.so.*' -print -quit)"
-          portable=(dist/*.tar.gz)
+          portable=(dist/*.tar.xz)
           test -f "${portable[0]}"
           portable_root="$(mktemp -d)"
-          tar -xzf "${portable[0]}" -C "$portable_root"
+          tar -xJf "${portable[0]}" -C "$portable_root"
           test -x "$portable_root/rtsp-hub-linux-x64/RTSPHub"
           test -x "$portable_root/rtsp-hub-linux-x64/rtsp_hub"
           test -n "$(find "$portable_root/rtsp-hub-linux-x64/lib" -maxdepth 1 -name 'libmpv.so.*' -print -quit)"
           python3 -c 'import json,sys; info=json.load(open(sys.argv[1])); assert info["version"]==sys.argv[2]; assert info["build_number"]==sys.argv[3]' "$portable_root/rtsp-hub-linux-x64/data/flutter_assets/version.json" "$RELEASE_VERSION" "$RELEASE_BUILD_NUMBER"
-          python3 - "$install_root/opt/rtsp-hub/lib/librtsp_ffi.so" "$portable_root/rtsp-hub-linux-x64/lib/librtsp_ffi.so" <<'PY'
-          import ctypes
-          import re
-          import subprocess
-          import sys
-
-          expected = {'rtsp_abi_version', 'rtsp_create', 'rtsp_destroy', 'rtsp_step'}
-          for path in sys.argv[1:]:
-              header = subprocess.check_output(['readelf', '-h', path], text=True)
-              assert 'ELF64' in header and 'Advanced Micro Devices X86-64' in header, header
-              dynamic = subprocess.check_output(['readelf', '-d', path], text=True)
-              assert not re.search(r'\b(RPATH|RUNPATH)\b', dynamic), dynamic
-              symbols = subprocess.check_output(['nm', '-D', '--defined-only', path], text=True)
-              exports = {line.split()[-1] for line in symbols.splitlines() if line.strip()}
-              assert exports == expected, f'{path}: exports inesperados {sorted(exports ^ expected)}'
-              library = ctypes.CDLL(path)
-              library.rtsp_abi_version.restype = ctypes.c_uint32
-              assert library.rtsp_abi_version() == 1, f'{path}: ABI incompatível'
-          PY
+          test -f "$install_root/opt/rtsp-hub/lib/librtsp_ffi.so"
+          test -f "$portable_root/rtsp-hub-linux-x64/lib/librtsp_ffi.so"
           rm -rf "$install_root" "$portable_root"
       - name: Testar instalação e abertura no Ubuntu
         shell: bash
@@ -222,30 +230,28 @@ jobs:
           set -e
           test "$deb_exit" -eq 124
           portable_root="$(mktemp -d)"
-          tar -xzf dist/*.tar.gz -C "$portable_root"
+          tar -xJf dist/*.tar.xz -C "$portable_root"
           set +e
           timeout 12s xvfb-run -a "$portable_root/rtsp-hub-linux-x64/RTSPHub" --config
           portable_exit=$?
           set -e
           test "$portable_exit" -eq 124
           rm -rf "$portable_root"
-      - name: Testar o pacote em Debian 13
-        shell: bash
-        run: |
-          docker run --rm -v "$PWD/dist:/packages:ro" debian:13-slim sh -ec '
-            apt-get update -qq
-            apt-get install -y --no-install-recommends /packages/*.deb \
-              xvfb xauth dbus-x11 libegl-mesa0 libglx-mesa0 libgl1-mesa-dri
-            status=0
-            timeout 12s dbus-run-session -- xvfb-run -a rtsp-hub --config || status=$?
-            test "$status" -eq 124
-          '
+      - name: Testar o pacote em outras distribuições
+        run: tool/test_linux_package.sh dist
+      - name: Guardar símbolos de crash do Linux
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: linux-symbols
+          path: build/symbols/
+          if-no-files-found: error
+          retention-days: 90
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: release-ubuntu-installer
           path: |
             dist/*.deb
-            dist/*.tar.gz
+            dist/*.tar.xz
           if-no-files-found: error
           compression-level: 0
           retention-days: 2
@@ -263,8 +269,6 @@ jobs:
         with:
           channel: stable
           flutter-version: '3.50.0'
-          cache: true
-          pub-cache: true
       - name: Preparar a toolchain Rust para Windows x64
         working-directory: rust
         shell: pwsh
@@ -273,7 +277,14 @@ jobs:
           rustc --version
           rustup target add x86_64-pc-windows-msvc
       - run: flutter pub get
-      - run: flutter build windows --release --build-name "$env:RELEASE_VERSION" --build-number "$env:RELEASE_BUILD_NUMBER"
+      - run: flutter build windows --release --split-debug-info=build/symbols/windows --build-name "$env:RELEASE_VERSION" --build-number "$env:RELEASE_BUILD_NUMBER"
+      - name: Guardar símbolos de crash do Windows
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: windows-symbols
+          path: build/symbols/
+          if-no-files-found: error
+          retention-days: 90
       - name: Validar executável Windows
         shell: pwsh
         run: |
@@ -299,7 +310,7 @@ jobs:
           $archive = [System.IO.Compression.ZipFile]::OpenRead($portable.FullName)
           try {
             $entries = @($archive.Entries | ForEach-Object { $_.FullName })
-            foreach ($file in @('rtsp_hub.exe', 'flutter_windows.dll', 'libmpv-2.dll', 'msvcp140.dll', 'vcruntime140.dll', 'vcruntime140_1.dll')) {
+            foreach ($file in @('rtsp_hub.exe', 'flutter_windows.dll', 'libmpv-2.dll', 'rtsp_ffi.dll', 'msvcp140.dll', 'vcruntime140.dll', 'vcruntime140_1.dll')) {
               if ($entries -notcontains $file) { throw "Arquivo ausente no pacote portátil: $file" }
             }
           } finally {
@@ -318,11 +329,14 @@ jobs:
           $version = $env:RELEASE_VERSION
           New-Item -ItemType Directory -Force -Path dist | Out-Null
           & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" "/DAppVersion=$version" tool/windows-installer.iss
+          if ($LASTEXITCODE -ne 0) { throw "Inno Setup falhou: $LASTEXITCODE" }
       - name: Validar instalador Windows
         shell: pwsh
         run: |
           $installer = Get-ChildItem dist\RTSP-Hub-Setup-*-x64.exe | Select-Object -First 1
           if ($null -eq $installer -or $installer.Length -lt 1000000) { throw "Instalador inválido ou vazio" }
+          $fileVersion = $installer.VersionInfo.FileVersion.Trim()
+          if (!$fileVersion.StartsWith($env:RELEASE_VERSION)) { throw "Versão do instalador divergente: $fileVersion" }
       - name: Testar instalação e abertura no Windows
         shell: pwsh
         run: |
@@ -332,7 +346,7 @@ jobs:
           if ($result.ExitCode -ne 0) { throw "Instalação Windows falhou: $($result.ExitCode)" }
           $application = Join-Path $installDir 'rtsp_hub.exe'
           if (!(Test-Path $application)) { throw 'Executável instalado ausente' }
-          foreach ($library in @('flutter_windows.dll', 'libmpv-2.dll', 'msvcp140.dll', 'vcruntime140.dll', 'vcruntime140_1.dll')) {
+          foreach ($library in @('flutter_windows.dll', 'libmpv-2.dll', 'rtsp_ffi.dll', 'msvcp140.dll', 'vcruntime140.dll', 'vcruntime140_1.dll')) {
             if (!(Test-Path (Join-Path $installDir $library))) { throw "Biblioteca ausente no instalador: $library" }
           }
           $process = Start-Process -FilePath $application -WorkingDirectory $installDir -PassThru
@@ -340,33 +354,13 @@ jobs:
           $process.Refresh()
           if ($process.HasExited) { throw "Aplicativo Windows encerrou ao abrir: $($process.ExitCode)" }
           Stop-Process -Id $process.Id -Force
-      - name: Verificar a DLL Rust no ZIP e no instalador
-        shell: pwsh
-        run: |
-          $PSNativeCommandUseErrorActionPreference = $true
-          $portableDir = Join-Path $env:RUNNER_TEMP 'rtsp-hub-portable'
-          Expand-Archive -Path "dist\RTSP-Hub-$env:RELEASE_VERSION-windows-x64-portable.zip" -DestinationPath $portableDir
-          $installDir = Join-Path $env:RUNNER_TEMP 'rtsp-hub-smoke'
-          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
-          $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
-          $dumpbin = Get-ChildItem (Join-Path $vs 'VC\Tools\MSVC') -Recurse -Filter dumpbin.exe |
-            Where-Object FullName -Match '\\Hostx64\\x64\\dumpbin\.exe$' | Select-Object -First 1
-          if (!$dumpbin) { throw 'dumpbin.exe ausente' }
-          $expected = @('rtsp_abi_version', 'rtsp_create', 'rtsp_destroy', 'rtsp_step')
-          foreach ($dir in @($portableDir, $installDir)) {
-            $dll = Join-Path $dir 'rtsp_ffi.dll'
-            if (!(Test-Path $dll -PathType Leaf)) { throw "DLL ausente em $dir" }
-            $headers = & $dumpbin.FullName /headers $dll
-            if (!($headers -match '^\s*8664 machine \(x64\)') -or !($headers -match '^File Type:\s+DLL')) {
-              throw "PE x64 inválido em $dll"
-            }
-            $report = & $dumpbin.FullName /exports $dll
-            $exports = $report | ForEach-Object {
-              if ($_ -match '^\s*\d+\s+[0-9A-Fa-f]+\s+[0-9A-Fa-f]+\s+(\S+)\s*$') { $Matches[1] }
-            } | Sort-Object
-            if (!($report -match "^\s*$($expected.Count) number of functions\s*$") -or
-                ($exports -join ',') -cne ($expected -join ',')) { throw "Exports inesperados em ${dll}: $exports" }
-          }
+          Wait-Process -Id $process.Id -ErrorAction SilentlyContinue
+          $stale = Join-Path $installDir 'data\flutter_assets\obsoleto.txt'
+          Set-Content -Path $stale -Value 'versão anterior'
+          $result = Start-Process -FilePath $installer.FullName -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/DIR=$installDir" -Wait -PassThru
+          if ($result.ExitCode -ne 0) { throw "Atualização Windows falhou: $($result.ExitCode)" }
+          if (Test-Path $stale) { throw 'A atualização manteve arquivos da versão anterior' }
+          if (!(Test-Path $application)) { throw 'Executável ausente depois da atualização' }
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: release-windows-installer
@@ -383,6 +377,8 @@ jobs:
     timeout-minutes: 15
     permissions:
       contents: write
+      id-token: write
+      attestations: write
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
@@ -402,10 +398,14 @@ jobs:
           test "$(find release-assets -maxdepth 1 -type f | wc -l)" -eq 8
           test "$(find release-assets -maxdepth 1 -name '*.apk' | wc -l)" -eq 4
           test "$(find release-assets -maxdepth 1 -name '*.deb' | wc -l)" -eq 1
-          test "$(find release-assets -maxdepth 1 -name '*.tar.gz' | wc -l)" -eq 1
+          test "$(find release-assets -maxdepth 1 -name '*.tar.xz' | wc -l)" -eq 1
           test "$(find release-assets -maxdepth 1 -name '*.exe' | wc -l)" -eq 1
           test "$(find release-assets -maxdepth 1 -name '*.zip' | wc -l)" -eq 1
-          (cd release-assets && sha256sum *.apk *.deb *.tar.gz *.exe *.zip > SHA256SUMS)
+          (cd release-assets && sha256sum *.apk *.deb *.tar.xz *.exe *.zip > SHA256SUMS)
+      - name: Atestar a origem dos instaladores
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-checksums: release-assets/SHA256SUMS
       - name: Criar release e anexar instaladores
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

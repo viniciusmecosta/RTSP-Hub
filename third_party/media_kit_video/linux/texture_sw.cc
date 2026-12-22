@@ -45,8 +45,11 @@ gboolean texture_sw_copy_pixels(FlPixelBufferTexture* texture,
                                 GError** error) {
   TextureSW* self = TEXTURE_SW(texture);
   VideoOutput* video_output = self->video_output;
-  gint32 required_width = (guint32)video_output_get_width(video_output);
-  gint32 required_height = (guint32)video_output_get_height(video_output);
+  gint64 size_width = 0;
+  gint64 size_height = 0;
+  video_output_get_size(video_output, &size_width, &size_height);
+  gint32 required_width = (guint32)size_width;
+  gint32 required_height = (guint32)size_height;
   if (required_width > 0 && required_height > 0) {
     guint8* pixel_buffer = video_output_get_pixel_buffer(video_output);
     if (self->current_width != required_width ||
@@ -54,7 +57,8 @@ gboolean texture_sw_copy_pixels(FlPixelBufferTexture* texture,
       self->current_width = required_width;
       self->current_height = required_height;
       // Notify Flutter about the change in texture's dimensions.
-      video_output_notify_texture_update(video_output);
+      video_output_notify_texture_update(video_output, required_width,
+                                         required_height);
     }
     *buffer = pixel_buffer;
     *width = required_width;

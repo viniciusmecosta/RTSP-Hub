@@ -12,6 +12,14 @@
 #include <flutter_linux/flutter_linux.h>
 #include <epoxy/egl.h>
 
+#include <condition_variable>
+#include <memory>
+#include <mutex>
+#include <thread>
+
+#include "../../../common/cpp/frame_pacer.h"
+#include "../../video_output_diagnostics.h"
+
 #include "mpv/client.h"
 #include "mpv/render.h"
 #include "mpv/render_gl.h"
@@ -46,6 +54,31 @@ G_DECLARE_FINAL_TYPE(VideoOutput,
 #define VIDEO_OUTPUT(obj) \
   (G_TYPE_CHECK_INSTANCE_CAST((obj), video_output_get_type(), VideoOutput))
 
+class LinuxFramePacer {
+ public:
+  LinuxFramePacer() = default;
+  ~LinuxFramePacer() { Stop(); }
+  LinuxFramePacer(const LinuxFramePacer&) = delete;
+  LinuxFramePacer& operator=(const LinuxFramePacer&) = delete;
+
+  bool OnFrame(VideoOutput* output);
+  void Remove(VideoOutput* output);
+  void SetEnabled(bool enabled);
+  void Stop();
+
+ private:
+  static constexpr int64_t kNoDeadline = -1;
+
+  void Run();
+
+  std::mutex mutex_;
+  std::condition_variable wake_;
+  std::thread thread_;
+  FramePacer pacer_;
+  int64_t deadline_us_ = kNoDeadline;
+  bool stopping_ = false;
+};
+
 /**
  * @brief Creates a new |VideoOutput| instance for given |handle|.
  *
@@ -58,10 +91,13 @@ G_DECLARE_FINAL_TYPE(VideoOutput,
  * @param enable_hardware_acceleration Whether to enable hardware acceleration.
  * @return VideoOutput*
  */
-VideoOutput* video_output_new(FlTextureRegistrar* texture_registrar,
-                              FlView* view,
-                              gint64 handle,
-                              VideoOutputConfiguration configuration);
+VideoOutput* video_output_new(
+    FlTextureRegistrar* texture_registrar,
+    FlView* view,
+    gint64 handle,
+    VideoOutputConfiguration configuration,
+    std::shared_ptr<VideoOutputDiagnostics> diagnostics = nullptr,
+    std::shared_ptr<class LinuxFramePacer> pacer = nullptr);
 
 /**
  * @brief Sets the callback invoked when the texture ID updates i.e. video
@@ -104,8 +140,18 @@ gint64 video_output_get_width(VideoOutput* self);
 
 gint64 video_output_get_height(VideoOutput* self);
 
+void video_output_query_display_size(VideoOutput* self,
+                                     gint64* width,
+                                     gint64* height);
+
+void video_output_get_size(VideoOutput* self, gint64* width, gint64* height);
+
+VideoOutputDiagnostics* video_output_get_diagnostics(VideoOutput* self);
+
 gint64 video_output_get_texture_id(VideoOutput* self);
 
-void video_output_notify_texture_update(VideoOutput* self);
+void video_output_notify_texture_update(VideoOutput* self,
+                                        gint64 width,
+                                        gint64 height);
 
 #endif  // VIDEO_OUTPUT_H_

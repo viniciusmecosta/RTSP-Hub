@@ -138,8 +138,8 @@ flutter run -d android
 
 Os instaladores finais são gerados pela automação do repositório a cada nova tag de versão (`vMAJOR.MINOR.PATCH`):
 
-- **Android:** APK universal e APKs por ABI (`armeabi-v7a`, `arm64-v8a`, `x86_64`), com código ofuscado e símbolos de crash guardados por 7 dias nos artefatos da execução.
-- **Linux (x64):** pacote `.deb` e pacote portátil `.tar.gz`, ambos com `libmpv` integrada. O `.deb` declara as dependências gráficas do sistema. Para uma instalação mínima, instale o `.deb` com `sudo apt install ./rtsp-hub_*_amd64.deb`.
+- **Android:** APK universal e APKs por ABI (`armeabi-v7a`, `arm64-v8a`, `x86_64`), com código ofuscado e símbolos de crash guardados por 90 dias nos artefatos da execução.
+- **Linux (x64):** pacote `.deb` e pacote portátil `.tar.xz`, ambos com `libmpv` integrada. O `.deb` declara as dependências gráficas do sistema. Para uma instalação mínima, instale o `.deb` com `sudo apt install ./rtsp-hub_*_amd64.deb`.
 - **Windows (x64):** instalador `.exe` e pacote portátil `.zip`, com runtimes de vídeo e Visual C++ embutidos.
 - **Integridade:** `SHA256SUMS` com os hashes de todos os instaladores; as notas da release são geradas a partir dos commits da versão.
 

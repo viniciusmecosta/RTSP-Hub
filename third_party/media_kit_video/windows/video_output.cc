@@ -17,11 +17,85 @@
 #define SW_RENDERING_PIXEL_BUFFER_SIZE \
   (SW_RENDERING_MAX_WIDTH) * (SW_RENDERING_MAX_HEIGHT) * (4)
 
+WindowsFramePacer::WindowsFramePacer() {
+  timer_ = ::CreateThreadpoolTimer(&WindowsFramePacer::OnTimer, this, nullptr);
+}
+
+WindowsFramePacer::~WindowsFramePacer() {
+  if (timer_) {
+    pacer_.SetEnabled(false);
+    ::SetThreadpoolTimer(timer_, nullptr, 0, 0);
+    ::WaitForThreadpoolTimerCallbacks(timer_, TRUE);
+    ::CloseThreadpoolTimer(timer_);
+  }
+}
+
+bool WindowsFramePacer::OnFrame(FramePacerSource source,
+                                std::function<void()> deliver) {
+  {
+    std::lock_guard<std::mutex> lock(targets_mutex_);
+    targets_[source] = std::move(deliver);
+  }
+  return pacer_.OnFrame(source, NowUs(), [this](int64_t delay_us) {
+    ULARGE_INTEGER due{};
+    due.QuadPart = static_cast<ULONGLONG>(-(delay_us * 10));
+    FILETIME time{};
+    time.dwLowDateTime = due.LowPart;
+    time.dwHighDateTime = due.HighPart;
+    ::SetThreadpoolTimer(timer_, &time, 0, 0);
+  });
+}
+
+void WindowsFramePacer::Remove(FramePacerSource source) {
+  pacer_.Remove(source);
+  std::lock_guard<std::mutex> lock(targets_mutex_);
+  targets_.erase(source);
+}
+
+void WindowsFramePacer::SetEnabled(bool enabled) {
+  const bool active = enabled && timer_ != nullptr;
+  enabled_.store(active, std::memory_order_release);
+  Deliver(pacer_.SetEnabled(active));
+}
+
+void CALLBACK WindowsFramePacer::OnTimer(PTP_CALLBACK_INSTANCE,
+                                         PVOID context,
+                                         PTP_TIMER) {
+  auto* self = static_cast<WindowsFramePacer*>(context);
+  try {
+    self->Deliver(self->pacer_.OnTimer(NowUs(), [] {}));
+  } catch (...) {
+  }
+}
+
+int64_t WindowsFramePacer::NowUs() {
+  return std::chrono::duration_cast<std::chrono::microseconds>(
+             std::chrono::steady_clock::now().time_since_epoch())
+      .count();
+}
+
+void WindowsFramePacer::Deliver(const std::vector<FramePacerSource>& sources) {
+  std::vector<std::function<void()>> ready;
+  {
+    std::lock_guard<std::mutex> lock(targets_mutex_);
+    for (FramePacerSource source : sources) {
+      auto target = targets_.find(source);
+      if (target != targets_.end()) {
+        ready.push_back(target->second);
+      }
+    }
+  }
+  for (const auto& deliver : ready) {
+    deliver();
+  }
+}
+
 VideoOutput::VideoOutput(int64_t handle,
                          VideoOutputConfiguration configuration,
                          flutter::PluginRegistrarWindows* registrar,
                          ThreadPool* thread_pool_ref,
-                         std::shared_ptr<VideoOutputDiagnostics> diagnostics)
+                         std::shared_ptr<VideoOutputDiagnostics> diagnostics,
+                         std::shared_ptr<WindowsFramePacer> frame_pacer)
     : handle_(reinterpret_cast<mpv_handle*>(handle)),
       width_(configuration.width),
       height_(configuration.height),
@@ -32,7 +106,8 @@ VideoOutput::VideoOutput(int64_t handle,
           this,
           thread_pool_ref,
           std::move(diagnostics),
-          configuration.queue_mode.value_or(VideoOutputQueueMode::kLegacy))) {
+          configuration.queue_mode.value_or(VideoOutputQueueMode::kLegacy))),
+      frame_pacer_(std::move(frame_pacer)) {
   // The constructor must be invoked through the thread pool, because
   // |ANGLESurfaceManager| & libmpv render context creation can conflict with
   // the existing |Render| or |Resize| calls from another |VideoOutput|
@@ -134,6 +209,8 @@ VideoOutput::~VideoOutput() {
         std::lock_guard<std::mutex> lock(callbacks_->textures_mutex);
         texture_id = texture_id_;
         texture_id_ = 0;
+        frame_pacer_->Remove(
+            reinterpret_cast<FramePacerSource>(callbacks_.get()));
       })
       .wait();
   auto promise = std::promise<void>();
@@ -288,6 +365,26 @@ void VideoOutput::CallbackState::EnqueueLegacyLocked() {
   }
 }
 
+void VideoOutput::CallbackState::EnqueuePacedMark() {
+  std::lock_guard<std::mutex> lock(state_mutex);
+  if (cancelled || !pool) {
+    return;
+  }
+  auto self = shared_from_this();
+  try {
+    pool->Post([self = std::move(self)] { self->ExecutePacedMark(); });
+  } catch (...) {
+  }
+}
+
+void VideoOutput::CallbackState::ExecutePacedMark() {
+  auto* output = ActiveOwner();
+  if (!output) {
+    return;
+  }
+  output->MarkFrameAvailable();
+}
+
 VideoOutput* VideoOutput::CallbackState::ActiveOwner() {
   std::lock_guard<std::mutex> lock(state_mutex);
   if (cancelled) {
@@ -395,6 +492,28 @@ void VideoOutput::Render(VideoOutputDiagnostics* diagnostics) {
       VideoOutputDiagnostics::Timer render(diagnostics, &VideoOutputStats::render);
       mpv_render_context_render(render_context_, params);
     }
+    PresentFrame();
+  }
+}
+
+void VideoOutput::PresentFrame() {
+  if (!frame_pacer_->enabled()) {
+    MarkFrameAvailable();
+    return;
+  }
+  std::weak_ptr<CallbackState> state = callbacks_;
+  if (frame_pacer_->OnFrame(
+          reinterpret_cast<FramePacerSource>(callbacks_.get()), [state] {
+            if (auto active = state.lock()) {
+              active->EnqueuePacedMark();
+            }
+          })) {
+    MarkFrameAvailable();
+  }
+}
+
+void VideoOutput::MarkFrameAvailable() {
+  if (texture_id_) {
     try {
       // Notify Flutter that a new frame is available.
       registrar_->texture_registrar()->MarkTextureFrameAvailable(texture_id_);

@@ -1,11 +1,16 @@
 #include "my_application.h"
 
+#include <stdio.h>
+#include <stdlib.h>
+#include <unistd.h>
+
 #include <flutter_linux/flutter_linux.h>
 #ifdef GDK_WINDOWING_X11
 #include <gdk/gdkx.h>
 #endif
 
 #include "flutter/generated_plugin_registrant.h"
+#include "opaque_backdrop.h"
 
 struct _MyApplication {
   GtkApplication parent_instance;
@@ -75,6 +80,7 @@ static void my_application_activate(GApplication* application) {
   fl_view_set_background_color(view, &background_color);
   gtk_widget_show(GTK_WIDGET(view));
   gtk_container_add(GTK_CONTAINER(window), GTK_WIDGET(view));
+  opaque_backdrop_install(GTK_WIDGET(view));
 
   // Show the window when Flutter renders.
   // Requires the view to be realized so we can start rendering.
@@ -124,6 +130,8 @@ static void my_application_shutdown(GApplication* application) {
   // Perform any actions required at application shutdown.
 
   G_APPLICATION_CLASS(my_application_parent_class)->shutdown(application);
+  fflush(nullptr);
+  _exit(EXIT_SUCCESS);
 }
 
 // Implements GObject::dispose.

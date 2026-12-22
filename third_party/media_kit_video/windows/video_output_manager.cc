@@ -70,7 +70,7 @@ void VideoOutputManager::Create(
     if (video_outputs_.find(handle) == video_outputs_.end()) {
       auto instance = std::make_unique<VideoOutput>(
           handle, configuration, registrar_, thread_pool_.get(),
-          RegisterDiagnostics());
+          RegisterDiagnostics(), frame_pacer_);
       instance->SetTextureUpdateCallback(texture_update_callback);
       auto state = instance->callback_state();
       video_outputs_.insert(std::make_pair(handle, std::move(instance)));
@@ -129,6 +129,10 @@ void VideoOutputManager::SetDiagnostics(bool enabled) {
 
 void VideoOutputManager::SetQueueMode(VideoOutputQueueMode mode) {
   queue_mode_.store(mode, std::memory_order_relaxed);
+}
+
+void VideoOutputManager::SetFramePacing(bool enabled) {
+  frame_pacer_->SetEnabled(enabled);
 }
 
 VideoOutputQueueMode VideoOutputManager::queue_mode() const {

@@ -184,7 +184,7 @@ jobs:
           test "$(dpkg-deb -f "${deb[0]}" Architecture)" = amd64
           dpkg-deb -x "${deb[0]}" "$root/deb"
           test -x "$root/deb/usr/bin/rtsp-hub"
-          tar -xzf dist/rtsp-hub-linux-x64.tar.gz -C "$root"
+          tar -xJf dist/rtsp-hub-linux-x64.tar.xz -C "$root"
           for package in "$root/deb/opt/rtsp-hub" "$root/rtsp-hub-linux-x64"; do
             test -x "$package/RTSPHub"
             test -x "$package/rtsp_hub"
@@ -216,7 +216,7 @@ jobs:
           root="$(mktemp -d)"
           trap 'rm -rf "$root"' EXIT
           sudo apt-get install -y ./dist/*.deb
-          tar -xzf dist/rtsp-hub-linux-x64.tar.gz -C "$root"
+          tar -xJf dist/rtsp-hub-linux-x64.tar.xz -C "$root"
           for launcher in /usr/bin/rtsp-hub "$root/rtsp-hub-linux-x64/RTSPHub"; do
             export HOME="$(mktemp -d "$root/profile.XXXXXX")"
             export XDG_CONFIG_HOME="$HOME/config" XDG_DATA_HOME="$HOME/data" XDG_CACHE_HOME="$HOME/cache"
@@ -224,12 +224,14 @@ jobs:
             timeout 12s dbus-run-session -- xvfb-run -a "$launcher" --config || status=$?
             test "$status" -eq 124
           done
+      - name: Testar o pacote em outras distribuições
+        run: tool/test_linux_package.sh dist
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: validacao-linux-x64-ffi-${{ matrix.ffi }}
           path: |
             dist/*.deb
-            dist/*.tar.gz
+            dist/*.tar.xz
           if-no-files-found: error
           retention-days: 2
           compression-level: 0

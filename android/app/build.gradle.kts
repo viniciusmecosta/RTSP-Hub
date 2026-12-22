@@ -23,9 +23,22 @@ android {
         versionName = flutter.versionName
     }
 
+    val releaseKeystore = providers.environmentVariable("RTSP_ANDROID_KEYSTORE").orNull
+    if (!releaseKeystore.isNullOrBlank()) {
+        signingConfigs.create("release") {
+            storeFile = file(releaseKeystore)
+            storePassword = providers.environmentVariable("RTSP_ANDROID_KEYSTORE_PASSWORD").get()
+            keyAlias = providers.environmentVariable("RTSP_ANDROID_KEY_ALIAS").get()
+            keyPassword = providers.environmentVariable("RTSP_ANDROID_KEY_PASSWORD").get()
+        }
+    }
+
+    splits.abi.isUniversalApk = true
+    packaging.jniLibs.excludes += "lib/x86/**"
+
     buildTypes {
         release {
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(

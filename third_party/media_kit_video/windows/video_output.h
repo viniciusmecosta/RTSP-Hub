@@ -16,14 +16,19 @@
 #include <render_gl.h>
 
 #include <atomic>
+#include <chrono>
+#include <functional>
 #include <future>
 #include <memory>
 #include <mutex>
+#include <unordered_map>
+#include <vector>
 
 #include <flutter/method_channel.h>
 #include <flutter/plugin_registrar_windows.h>
 #include <flutter/standard_method_codec.h>
 
+#include "../common/cpp/frame_pacer.h"
 #include "angle_surface_manager.h"
 #include "thread_pool.h"
 #include "video_output_size.h"
@@ -49,6 +54,32 @@ typedef struct _VideoOutputConfiguration {
         enable_hardware_acceleration(enable_hardware_acceleration),
         queue_mode(queue_mode) {}
 } VideoOutputConfiguration;
+
+class WindowsFramePacer {
+ public:
+  WindowsFramePacer();
+  ~WindowsFramePacer();
+  WindowsFramePacer(const WindowsFramePacer&) = delete;
+  WindowsFramePacer& operator=(const WindowsFramePacer&) = delete;
+
+  bool enabled() const { return enabled_.load(std::memory_order_acquire); }
+  bool OnFrame(FramePacerSource source, std::function<void()> deliver);
+  void Remove(FramePacerSource source);
+  void SetEnabled(bool enabled);
+
+ private:
+  static void CALLBACK OnTimer(PTP_CALLBACK_INSTANCE instance,
+                               PVOID context,
+                               PTP_TIMER timer);
+  static int64_t NowUs();
+  void Deliver(const std::vector<FramePacerSource>& sources);
+
+  SharedFramePacer pacer_;
+  std::mutex targets_mutex_;
+  std::unordered_map<FramePacerSource, std::function<void()>> targets_;
+  PTP_TIMER timer_ = nullptr;
+  std::atomic<bool> enabled_{false};
+};
 
 class VideoOutput {
  public:
@@ -80,7 +111,8 @@ class VideoOutput {
               VideoOutputConfiguration configuration,
               flutter::PluginRegistrarWindows* registrar,
               ThreadPool* thread_pool_ref,
-              std::shared_ptr<VideoOutputDiagnostics> diagnostics);
+              std::shared_ptr<VideoOutputDiagnostics> diagnostics,
+              std::shared_ptr<WindowsFramePacer> frame_pacer);
 
   ~VideoOutput();
 
@@ -113,6 +145,8 @@ class VideoOutput {
     void ExecuteLatestRender();
     void ExecuteLegacyResize();
     void ExecuteLegacyRender();
+    void EnqueuePacedMark();
+    void ExecutePacedMark();
     VideoOutput* ActiveOwner();
     void SetSize(std::optional<int64_t> width, std::optional<int64_t> height);
     void ExecutePendingSize();
@@ -138,6 +172,10 @@ class VideoOutput {
 
   void Render(VideoOutputDiagnostics* diagnostics);
 
+  void PresentFrame();
+
+  void MarkFrameAvailable();
+
   void CheckAndResize();
 
   void Resize(int64_t required_width, int64_t required_height);
@@ -157,6 +195,7 @@ class VideoOutput {
   // deletion after unregister in |Resize|) access this object after
   // destruction.
   std::shared_ptr<CallbackState> callbacks_;
+  std::shared_ptr<WindowsFramePacer> frame_pacer_;
 
   std::unordered_map<int64_t, std::unique_ptr<flutter::TextureVariant>>
       texture_variants_ = {};

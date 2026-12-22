@@ -33,7 +33,7 @@ class LinuxStartupService {
         if (legacy != null && await legacy.exists()) await legacy.delete();
         return true;
       }
-      final appExecutable = (executable ?? Platform.resolvedExecutable)
+      final appExecutable = (await _launcher())
           .replaceAll('%', '%%')
           .replaceAll(r'\', r'\\')
           .replaceAll('"', r'\"');
@@ -55,6 +55,12 @@ class LinuxStartupService {
     } on Object {
       return false;
     }
+  }
+
+  Future<String> _launcher() async {
+    final binary = executable ?? Platform.resolvedExecutable;
+    final launcher = File('${File(binary).parent.path}/RTSPHub');
+    return await launcher.exists() ? launcher.path : binary;
   }
 
   File? _entryFile() {

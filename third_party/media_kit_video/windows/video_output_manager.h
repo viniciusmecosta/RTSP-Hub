@@ -47,6 +47,8 @@ class VideoOutputManager {
 
   void SetQueueMode(VideoOutputQueueMode mode);
 
+  void SetFramePacing(bool enabled);
+
   VideoOutputQueueMode queue_mode() const;
 
   flutter::EncodableList ReadDiagnostics();
@@ -104,6 +106,8 @@ class VideoOutputManager {
   // that all the posted tasks are performed on a single thread orderly. This
   // also makes usage of any |std::mutex| unnecessary (for the good).
   std::unique_ptr<ThreadPool> thread_pool_ = std::make_unique<ThreadPool>(1);
+  const std::shared_ptr<WindowsFramePacer> frame_pacer_ =
+      std::make_shared<WindowsFramePacer>();
   flutter::PluginRegistrarWindows* registrar_ = nullptr;
   std::unordered_map<int64_t, std::unique_ptr<VideoOutput>> video_outputs_ = {};
 };
