@@ -14,11 +14,22 @@ def release_metadata(tag, build_number):
     return {'version': tag[1:], 'build_number': build_number}
 
 
-def write_linux_version(bundle, version=None, build_number=None):
-    manifest = Path('pubspec.yaml').read_text(encoding='utf-8')
+def manifest_version(path='pubspec.yaml'):
+    manifest = Path(path).read_text(encoding='utf-8')
     match = re.search(r'^version:\s*([0-9]+\.[0-9]+\.[0-9]+)(?:\+([0-9]+))?\s*$', manifest, re.MULTILINE)
     if match is None:
         raise ValueError('A versão do pubspec não foi encontrada.')
+    return match
+
+
+def require_manifest_version(version, path='pubspec.yaml'):
+    declared = manifest_version(path).group(1)
+    if declared != version:
+        raise ValueError(f'A tag pede a versão {version}, mas o pubspec.yaml declara {declared}.')
+
+
+def write_linux_version(bundle, version=None, build_number=None):
+    match = manifest_version()
     metadata = release_metadata('v' + (version or match.group(1)), build_number or match.group(2) or '1')
     target = Path(bundle) / 'data' / 'flutter_assets' / 'version.json'
     information = json.loads(target.read_text(encoding='utf-8'))
@@ -35,6 +46,7 @@ def main():
             write_linux_version(sys.argv[2], os.environ.get('RELEASE_VERSION'), os.environ.get('RELEASE_BUILD_NUMBER'))
             return 0
         metadata = release_metadata(os.environ.get('RELEASE_TAG', ''), os.environ.get('RELEASE_BUILD_NUMBER', ''))
+        require_manifest_version(metadata['version'])
     except ValueError as error:
         print(str(error), file=sys.stderr)
         return 1
