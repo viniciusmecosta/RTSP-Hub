@@ -86,12 +86,14 @@ while ((${#queue[@]})); do
   done < <(ldd "$source" 2>/dev/null | awk '/=> \// { print $3 } /^\// { print $1 }')
 done
 
-cat > "$stage/RTSPHub" <<'LAUNCHER'
+mpv_name="$(basename "$mpv_path")"
+cat > "$stage/RTSPHub" <<LAUNCHER
 #!/usr/bin/env sh
-APP_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
-export LD_LIBRARY_PATH="/usr/lib/x86_64-linux-gnu:$APP_DIR/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+APP_DIR="\$(CDPATH= cd -- "\$(dirname -- "\$0")" && pwd)"
+export LD_LIBRARY_PATH="/usr/lib/x86_64-linux-gnu:\$APP_DIR/lib\${LD_LIBRARY_PATH:+:\$LD_LIBRARY_PATH}"
+export LIBMPV_LIBRARY_PATH="$mpv_name"
 unset GDK_PIXBUF_MODULE_FILE GDK_PIXBUF_MODULEDIR
-exec "$APP_DIR/rtsp_hub" "$@"
+exec "\$APP_DIR/rtsp_hub" "\$@"
 LAUNCHER
 chmod +x "$stage/RTSPHub"
 XZ_OPT="-T0 -6" tar --owner=0 --group=0 --numeric-owner -C "$PWD/build" -cJf "$output" "$(basename "$stage")"
