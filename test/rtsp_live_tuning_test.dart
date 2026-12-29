@@ -69,14 +69,19 @@ void main() {
     expect(properties['cache'], 'no');
     expect(properties['untimed'], 'yes');
     expect(properties['rtsp-transport'], 'tcp');
-    expect(properties['framedrop'], 'vo');
+    expect(properties['framedrop'], 'decoder+vo');
     expect(properties['vd-lavc-skiploopfilter'], 'all');
+    expect(properties['vd-lavc-threads'], '1');
+    expect(properties['demuxer-lavf-probesize'], '32768');
+    expect(properties['demuxer-lavf-o'], contains('fflags=nobuffer'));
+    expect(properties['demuxer-lavf-o'], contains('flags=low_delay'));
+    expect(properties['demuxer-lavf-o'], contains('max_delay=500000'));
     expect(
       properties['demuxer-lavf-o'],
       contains('protocol_whitelist=[rtsp,tcp]'),
     );
     expect(properties['demuxer-lavf-o'], isNot(contains('discardcorrupt')));
-    expect(properties['demuxer-readahead-secs'], '0.2');
+    expect(properties['demuxer-readahead-secs'], '0');
   });
 
   test('hardware decoder can be forced by environment', () {
@@ -236,14 +241,14 @@ void main() {
         decodeOverrides: LegacyPlaybackAdapter.resolveDecodeOverrides(
           desktop: true,
           environment: () => const {
-            'RTSP_HUB_LAVC_THREADS': '1',
+            'RTSP_HUB_LAVC_THREADS': '2',
             'RTSP_HUB_HWDEC_EXTRA_FRAMES': '3',
           },
         ),
       );
       await desktopAdapter.prepare(liveTuning: true);
       await desktopAdapter.open();
-      final threadsIndex = desktopBackend.events.indexOf('vd-lavc-threads=1');
+      final threadsIndex = desktopBackend.events.indexOf('vd-lavc-threads=2');
       final extraIndex = desktopBackend.events.indexOf('hwdec-extra-frames=3');
       final openIndex = desktopBackend.events.indexOf('open');
       expect(threadsIndex, greaterThanOrEqualTo(0));
@@ -260,16 +265,17 @@ void main() {
         decodeOverrides: LegacyPlaybackAdapter.resolveDecodeOverrides(
           desktop: false,
           environment: () => const {
-            'RTSP_HUB_LAVC_THREADS': '1',
+            'RTSP_HUB_LAVC_THREADS': '2',
             'RTSP_HUB_HWDEC_EXTRA_FRAMES': '3',
           },
         ),
       );
       await mobileAdapter.prepare(liveTuning: true);
+      expect(mobileBackend.events, contains('vd-lavc-threads=1'));
       expect(
         mobileBackend.events.any(
           (event) =>
-              event.startsWith('vd-lavc-threads=') ||
+              event == 'vd-lavc-threads=2' ||
               event.startsWith('hwdec-extra-frames='),
         ),
         isFalse,

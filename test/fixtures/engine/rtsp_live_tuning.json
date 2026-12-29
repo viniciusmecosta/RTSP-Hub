@@ -14,14 +14,16 @@
         "cache-on-disk": "no",
         "cache-pause": "no",
         "untimed": "yes",
-        "framedrop": "vo",
+        "framedrop": "decoder+vo",
         "vd-lavc-fast": "yes",
         "vd-lavc-skiploopfilter": "all",
+        "vd-lavc-threads": "1",
         "video-latency-hacks": "yes",
         "rtsp-transport": "tcp",
         "demuxer-lavf-analyzeduration": "1",
-        "demuxer-readahead-secs": "0.2",
-        "demuxer-lavf-o": "strict=experimental,protocol_whitelist=[tcp,udp]"
+        "demuxer-lavf-probesize": "32768",
+        "demuxer-readahead-secs": "0",
+        "demuxer-lavf-o": "fflags=nobuffer,flags=low_delay,max_delay=500000,strict=experimental,protocol_whitelist=[tcp,udp]"
       },
       "expected_hwdec_override": null,
       "expected_software_video": false
@@ -40,14 +42,16 @@
         "cache-on-disk": "no",
         "cache-pause": "no",
         "untimed": "yes",
-        "framedrop": "vo",
+        "framedrop": "decoder+vo",
         "vd-lavc-fast": "yes",
         "vd-lavc-skiploopfilter": "all",
+        "vd-lavc-threads": "1",
         "video-latency-hacks": "yes",
         "rtsp-transport": "tcp",
         "demuxer-lavf-analyzeduration": "1",
-        "demuxer-readahead-secs": "0.2",
-        "demuxer-lavf-o": "strict=experimental,protocol_whitelist=[tcp,udp]"
+        "demuxer-lavf-probesize": "32768",
+        "demuxer-readahead-secs": "0",
+        "demuxer-lavf-o": "fflags=nobuffer,flags=low_delay,max_delay=500000,strict=experimental,protocol_whitelist=[tcp,udp]"
       },
       "expected_hwdec_override": "vaapi",
       "expected_software_video": false
@@ -66,14 +70,16 @@
         "cache-on-disk": "no",
         "cache-pause": "no",
         "untimed": "yes",
-        "framedrop": "vo",
+        "framedrop": "decoder+vo",
         "vd-lavc-fast": "yes",
         "vd-lavc-skiploopfilter": "all",
+        "vd-lavc-threads": "1",
         "video-latency-hacks": "yes",
         "rtsp-transport": "tcp",
         "demuxer-lavf-analyzeduration": "1",
-        "demuxer-readahead-secs": "0.2",
-        "demuxer-lavf-o": "strict=experimental,protocol_whitelist=[tcp,udp]"
+        "demuxer-lavf-probesize": "32768",
+        "demuxer-readahead-secs": "0",
+        "demuxer-lavf-o": "fflags=nobuffer,flags=low_delay,max_delay=500000,strict=experimental,protocol_whitelist=[tcp,udp]"
       },
       "expected_hwdec_override": "no",
       "expected_software_video": false
@@ -92,14 +98,16 @@
         "cache-on-disk": "no",
         "cache-pause": "no",
         "untimed": "yes",
-        "framedrop": "vo",
+        "framedrop": "decoder+vo",
         "vd-lavc-fast": "yes",
         "vd-lavc-skiploopfilter": "all",
+        "vd-lavc-threads": "1",
         "video-latency-hacks": "yes",
         "rtsp-transport": "tcp",
         "demuxer-lavf-analyzeduration": "1",
-        "demuxer-readahead-secs": "0.2",
-        "demuxer-lavf-o": "strict=experimental,protocol_whitelist=[tcp,udp]"
+        "demuxer-lavf-probesize": "32768",
+        "demuxer-readahead-secs": "0",
+        "demuxer-lavf-o": "fflags=nobuffer,flags=low_delay,max_delay=500000,strict=experimental,protocol_whitelist=[tcp,udp]"
       },
       "expected_hwdec_override": null,
       "expected_software_video": false
@@ -118,14 +126,16 @@
         "cache-on-disk": "no",
         "cache-pause": "no",
         "untimed": "yes",
-        "framedrop": "vo",
+        "framedrop": "decoder+vo",
         "vd-lavc-fast": "yes",
         "vd-lavc-skiploopfilter": "all",
+        "vd-lavc-threads": "1",
         "video-latency-hacks": "yes",
         "rtsp-transport": "tcp",
         "demuxer-lavf-analyzeduration": "1",
-        "demuxer-readahead-secs": "0.2",
-        "demuxer-lavf-o": "strict=experimental,protocol_whitelist=[tcp,udp]"
+        "demuxer-lavf-probesize": "32768",
+        "demuxer-readahead-secs": "0",
+        "demuxer-lavf-o": "fflags=nobuffer,flags=low_delay,max_delay=500000,strict=experimental,protocol_whitelist=[tcp,udp]"
       },
       "expected_hwdec_override": null,
       "expected_software_video": true
@@ -144,14 +154,16 @@
         "cache-on-disk": "no",
         "cache-pause": "no",
         "untimed": "yes",
-        "framedrop": "vo",
+        "framedrop": "decoder+vo",
         "vd-lavc-fast": "yes",
         "vd-lavc-skiploopfilter": "all",
+        "vd-lavc-threads": "1",
         "video-latency-hacks": "yes",
         "rtsp-transport": "tcp",
         "demuxer-lavf-analyzeduration": "1",
-        "demuxer-readahead-secs": "0.2",
-        "demuxer-lavf-o": "strict=experimental,protocol_whitelist=[tcp,udp]"
+        "demuxer-lavf-probesize": "32768",
+        "demuxer-readahead-secs": "0",
+        "demuxer-lavf-o": "fflags=nobuffer,flags=low_delay,max_delay=500000,strict=experimental,protocol_whitelist=[tcp,udp]"
       },
       "expected_hwdec_override": null,
       "expected_software_video": true
@@ -170,14 +182,16 @@
         "cache-on-disk": "no",
         "cache-pause": "no",
         "untimed": "yes",
-        "framedrop": "vo",
+        "framedrop": "decoder+vo",
         "vd-lavc-fast": "yes",
         "vd-lavc-skiploopfilter": "all",
+        "vd-lavc-threads": "1",
         "video-latency-hacks": "yes",
         "rtsp-transport": "tcp",
         "demuxer-lavf-analyzeduration": "1",
-        "demuxer-readahead-secs": "0.2",
-        "demuxer-lavf-o": "strict=experimental,protocol_whitelist=[tcp,udp]"
+        "demuxer-lavf-probesize": "32768",
+        "demuxer-readahead-secs": "0",
+        "demuxer-lavf-o": "fflags=nobuffer,flags=low_delay,max_delay=500000,strict=experimental,protocol_whitelist=[tcp,udp]"
       },
       "expected_hwdec_override": null,
       "expected_software_video": false
@@ -196,14 +210,16 @@
         "cache-on-disk": "no",
         "cache-pause": "no",
         "untimed": "yes",
-        "framedrop": "vo",
+        "framedrop": "decoder+vo",
         "vd-lavc-fast": "yes",
         "vd-lavc-skiploopfilter": "all",
+        "vd-lavc-threads": "1",
         "video-latency-hacks": "yes",
         "rtsp-transport": "tcp",
         "demuxer-lavf-analyzeduration": "1",
-        "demuxer-readahead-secs": "0.2",
-        "demuxer-lavf-o": "strict=experimental,protocol_whitelist=[tcp,udp]"
+        "demuxer-lavf-probesize": "32768",
+        "demuxer-readahead-secs": "0",
+        "demuxer-lavf-o": "fflags=nobuffer,flags=low_delay,max_delay=500000,strict=experimental,protocol_whitelist=[tcp,udp]"
       },
       "expected_hwdec_override": null,
       "expected_software_video": false
@@ -219,14 +235,16 @@
         "cache-on-disk": "no",
         "cache-pause": "no",
         "untimed": "yes",
-        "framedrop": "vo",
+        "framedrop": "decoder+vo",
         "vd-lavc-fast": "yes",
         "vd-lavc-skiploopfilter": "all",
+        "vd-lavc-threads": "1",
         "video-latency-hacks": "yes",
         "rtsp-transport": "tcp",
         "demuxer-lavf-analyzeduration": "1",
-        "demuxer-readahead-secs": "0.2",
-        "demuxer-lavf-o": "strict=experimental,protocol_whitelist=[tcp]"
+        "demuxer-lavf-probesize": "32768",
+        "demuxer-readahead-secs": "0",
+        "demuxer-lavf-o": "fflags=nobuffer,flags=low_delay,max_delay=500000,strict=experimental,protocol_whitelist=[tcp]"
       },
       "expected_hwdec_override": null,
       "expected_software_video": false
@@ -244,14 +262,16 @@
         "cache-on-disk": "no",
         "cache-pause": "no",
         "untimed": "yes",
-        "framedrop": "vo",
+        "framedrop": "decoder+vo",
         "vd-lavc-fast": "yes",
         "vd-lavc-skiploopfilter": "all",
+        "vd-lavc-threads": "1",
         "video-latency-hacks": "yes",
         "rtsp-transport": "tcp",
         "demuxer-lavf-analyzeduration": "1",
-        "demuxer-readahead-secs": "0.2",
-        "demuxer-lavf-o": "strict=experimental,protocol_whitelist=[tcp]"
+        "demuxer-lavf-probesize": "32768",
+        "demuxer-readahead-secs": "0",
+        "demuxer-lavf-o": "fflags=nobuffer,flags=low_delay,max_delay=500000,strict=experimental,protocol_whitelist=[tcp]"
       },
       "expected_hwdec_override": "vaapi",
       "expected_software_video": false
@@ -269,14 +289,16 @@
         "cache-on-disk": "no",
         "cache-pause": "no",
         "untimed": "yes",
-        "framedrop": "vo",
+        "framedrop": "decoder+vo",
         "vd-lavc-fast": "yes",
         "vd-lavc-skiploopfilter": "all",
+        "vd-lavc-threads": "1",
         "video-latency-hacks": "yes",
         "rtsp-transport": "tcp",
         "demuxer-lavf-analyzeduration": "1",
-        "demuxer-readahead-secs": "0.2",
-        "demuxer-lavf-o": "strict=experimental,protocol_whitelist=[tcp]"
+        "demuxer-lavf-probesize": "32768",
+        "demuxer-readahead-secs": "0",
+        "demuxer-lavf-o": "fflags=nobuffer,flags=low_delay,max_delay=500000,strict=experimental,protocol_whitelist=[tcp]"
       },
       "expected_hwdec_override": "no",
       "expected_software_video": false
@@ -294,14 +316,16 @@
         "cache-on-disk": "no",
         "cache-pause": "no",
         "untimed": "yes",
-        "framedrop": "vo",
+        "framedrop": "decoder+vo",
         "vd-lavc-fast": "yes",
         "vd-lavc-skiploopfilter": "all",
+        "vd-lavc-threads": "1",
         "video-latency-hacks": "yes",
         "rtsp-transport": "tcp",
         "demuxer-lavf-analyzeduration": "1",
-        "demuxer-readahead-secs": "0.2",
-        "demuxer-lavf-o": "strict=experimental,protocol_whitelist=[tcp]"
+        "demuxer-lavf-probesize": "32768",
+        "demuxer-readahead-secs": "0",
+        "demuxer-lavf-o": "fflags=nobuffer,flags=low_delay,max_delay=500000,strict=experimental,protocol_whitelist=[tcp]"
       },
       "expected_hwdec_override": null,
       "expected_software_video": false
@@ -319,14 +343,16 @@
         "cache-on-disk": "no",
         "cache-pause": "no",
         "untimed": "yes",
-        "framedrop": "vo",
+        "framedrop": "decoder+vo",
         "vd-lavc-fast": "yes",
         "vd-lavc-skiploopfilter": "all",
+        "vd-lavc-threads": "1",
         "video-latency-hacks": "yes",
         "rtsp-transport": "tcp",
         "demuxer-lavf-analyzeduration": "1",
-        "demuxer-readahead-secs": "0.2",
-        "demuxer-lavf-o": "strict=experimental,protocol_whitelist=[tcp]"
+        "demuxer-lavf-probesize": "32768",
+        "demuxer-readahead-secs": "0",
+        "demuxer-lavf-o": "fflags=nobuffer,flags=low_delay,max_delay=500000,strict=experimental,protocol_whitelist=[tcp]"
       },
       "expected_hwdec_override": null,
       "expected_software_video": true
@@ -344,14 +370,16 @@
         "cache-on-disk": "no",
         "cache-pause": "no",
         "untimed": "yes",
-        "framedrop": "vo",
+        "framedrop": "decoder+vo",
         "vd-lavc-fast": "yes",
         "vd-lavc-skiploopfilter": "all",
+        "vd-lavc-threads": "1",
         "video-latency-hacks": "yes",
         "rtsp-transport": "tcp",
         "demuxer-lavf-analyzeduration": "1",
-        "demuxer-readahead-secs": "0.2",
-        "demuxer-lavf-o": "strict=experimental,protocol_whitelist=[tcp]"
+        "demuxer-lavf-probesize": "32768",
+        "demuxer-readahead-secs": "0",
+        "demuxer-lavf-o": "fflags=nobuffer,flags=low_delay,max_delay=500000,strict=experimental,protocol_whitelist=[tcp]"
       },
       "expected_hwdec_override": null,
       "expected_software_video": true
@@ -369,14 +397,16 @@
         "cache-on-disk": "no",
         "cache-pause": "no",
         "untimed": "yes",
-        "framedrop": "vo",
+        "framedrop": "decoder+vo",
         "vd-lavc-fast": "yes",
         "vd-lavc-skiploopfilter": "all",
+        "vd-lavc-threads": "1",
         "video-latency-hacks": "yes",
         "rtsp-transport": "tcp",
         "demuxer-lavf-analyzeduration": "1",
-        "demuxer-readahead-secs": "0.2",
-        "demuxer-lavf-o": "strict=experimental,protocol_whitelist=[tcp]"
+        "demuxer-lavf-probesize": "32768",
+        "demuxer-readahead-secs": "0",
+        "demuxer-lavf-o": "fflags=nobuffer,flags=low_delay,max_delay=500000,strict=experimental,protocol_whitelist=[tcp]"
       },
       "expected_hwdec_override": null,
       "expected_software_video": false
@@ -394,14 +424,16 @@
         "cache-on-disk": "no",
         "cache-pause": "no",
         "untimed": "yes",
-        "framedrop": "vo",
+        "framedrop": "decoder+vo",
         "vd-lavc-fast": "yes",
         "vd-lavc-skiploopfilter": "all",
+        "vd-lavc-threads": "1",
         "video-latency-hacks": "yes",
         "rtsp-transport": "tcp",
         "demuxer-lavf-analyzeduration": "1",
-        "demuxer-readahead-secs": "0.2",
-        "demuxer-lavf-o": "strict=experimental,protocol_whitelist=[tcp]"
+        "demuxer-lavf-probesize": "32768",
+        "demuxer-readahead-secs": "0",
+        "demuxer-lavf-o": "fflags=nobuffer,flags=low_delay,max_delay=500000,strict=experimental,protocol_whitelist=[tcp]"
       },
       "expected_hwdec_override": null,
       "expected_software_video": false

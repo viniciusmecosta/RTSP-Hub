@@ -15,17 +15,19 @@ pub fn properties(protocol_whitelist: &[&str]) -> Result<Vec<(&'static str, Stri
         ("cache-on-disk", "no".to_owned()),
         ("cache-pause", "no".to_owned()),
         ("untimed", "yes".to_owned()),
-        ("framedrop", "vo".to_owned()),
+        ("framedrop", "decoder+vo".to_owned()),
         ("vd-lavc-fast", "yes".to_owned()),
         ("vd-lavc-skiploopfilter", "all".to_owned()),
+        ("vd-lavc-threads", "1".to_owned()),
         ("video-latency-hacks", "yes".to_owned()),
         ("rtsp-transport", "tcp".to_owned()),
         ("demuxer-lavf-analyzeduration", "1".to_owned()),
-        ("demuxer-readahead-secs", "0.2".to_owned()),
+        ("demuxer-lavf-probesize", "32768".to_owned()),
+        ("demuxer-readahead-secs", "0".to_owned()),
         (
             "demuxer-lavf-o",
             format!(
-                "strict=experimental,protocol_whitelist=[{}]",
+                "fflags=nobuffer,flags=low_delay,max_delay=500000,strict=experimental,protocol_whitelist=[{}]",
                 protocol_whitelist.join(",")
             ),
         ),
