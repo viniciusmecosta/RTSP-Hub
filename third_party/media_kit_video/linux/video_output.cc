@@ -139,6 +139,7 @@ static void video_output_dispose(GObject* object) {
     fl_texture_registrar_unregister_texture(self->texture_registrar,
                                             FL_TEXTURE(self->texture_gl));
 
+    g_mutex_lock(&self->mutex);
     Display* glx_display = NULL;
     GLXDrawable glx_draw = 0, glx_read = 0;
     GLXContext glx_context = NULL;
@@ -183,20 +184,24 @@ static void video_output_dispose(GObject* object) {
     if (glx_context != NULL) {
       glXMakeContextCurrent(glx_display, glx_draw, glx_read, glx_context);
     }
+    g_mutex_unlock(&self->mutex);
   }
   // S/W
   if (self->texture_sw) {
     fl_texture_registrar_unregister_texture(self->texture_registrar,
                                             FL_TEXTURE(self->texture_sw));
+    g_mutex_lock(&self->mutex);
     g_free(self->pixel_buffer);
+    self->pixel_buffer = NULL;
     g_object_unref(self->texture_sw);
+    self->texture_sw = NULL;
     if (self->render_context != NULL) {
       mpv_render_context_free(self->render_context);
       self->render_context = NULL;
     }
+    g_mutex_unlock(&self->mutex);
   }
   
-  g_mutex_clear(&self->mutex);
   G_OBJECT_CLASS(video_output_parent_class)->dispose(object);
 }
 
@@ -207,6 +212,7 @@ static void video_output_finalize(GObject* object) {
   delete self->pacer;
   self->pacer = nullptr;
   g_clear_object(&self->texture_registrar);
+  g_mutex_clear(&self->mutex);
   G_OBJECT_CLASS(video_output_parent_class)->finalize(object);
 }
 
@@ -655,4 +661,16 @@ void video_output_notify_texture_update(VideoOutput* self,
   if (self->texture_update_callback != NULL) {
     self->texture_update_callback(id, width, height, context);
   }
+}
+
+void video_output_lock(VideoOutput* self) {
+  g_mutex_lock(&self->mutex);
+}
+
+void video_output_unlock(VideoOutput* self) {
+  g_mutex_unlock(&self->mutex);
+}
+
+gboolean video_output_is_destroyed(VideoOutput* self) {
+  return self->destroyed.load(std::memory_order_acquire) ? TRUE : FALSE;
 }

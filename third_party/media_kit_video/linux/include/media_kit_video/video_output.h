@@ -154,4 +154,10 @@ void video_output_notify_texture_update(VideoOutput* self,
                                         gint64 width,
                                         gint64 height);
 
+void video_output_lock(VideoOutput* self);
+
+void video_output_unlock(VideoOutput* self);
+
+gboolean video_output_is_destroyed(VideoOutput* self);
+
 #endif  // VIDEO_OUTPUT_H_

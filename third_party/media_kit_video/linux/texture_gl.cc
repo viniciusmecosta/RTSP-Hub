@@ -54,7 +54,7 @@ struct _TextureGL {
   EGLImageKHR egl_image;     // EGLImage for sharing between contexts
   guint32 current_width;
   guint32 current_height;
-  VideoOutput* video_output;
+  GWeakRef video_output_ref;
 };
 
 G_DEFINE_TYPE(TextureGL, texture_gl, fl_texture_gl_get_type())
@@ -66,7 +66,7 @@ static void texture_gl_init(TextureGL* self) {
   self->egl_image = EGL_NO_IMAGE_KHR;
   self->current_width = 1;
   self->current_height = 1;
-  self->video_output = NULL;
+  g_weak_ref_init(&self->video_output_ref, NULL);
 }
 
 static GMutex pending_flutter_textures_mutex;
@@ -84,7 +84,8 @@ static void delete_pending_flutter_textures() {
 
 static void texture_gl_dispose(GObject* object) {
   TextureGL* self = TEXTURE_GL(object);
-  VideoOutput* video_output = self->video_output;
+  g_autoptr(VideoOutput) video_output =
+      VIDEO_OUTPUT(g_weak_ref_get(&self->video_output_ref));
   
   // Save current context
   EGLDisplay current_display = eglGetCurrentDisplay();
@@ -110,9 +111,13 @@ static void texture_gl_dispose(GObject* object) {
   }
   
   // Clean up EGLImage
-  if (self->egl_image != EGL_NO_IMAGE_KHR && video_output != NULL) {
-    EGLDisplay egl_display = video_output_get_egl_display(video_output);
-    eglDestroyImageKHR(egl_display, self->egl_image);
+  if (self->egl_image != EGL_NO_IMAGE_KHR) {
+    EGLDisplay egl_display = video_output != NULL
+                                 ? video_output_get_egl_display(video_output)
+                                 : current_display;
+    if (egl_display != EGL_NO_DISPLAY) {
+      eglDestroyImageKHR(egl_display, self->egl_image);
+    }
     self->egl_image = EGL_NO_IMAGE_KHR;
   }
   
@@ -140,7 +145,7 @@ static void texture_gl_dispose(GObject* object) {
   
   self->current_width = 1;
   self->current_height = 1;
-  self->video_output = NULL;
+  g_weak_ref_clear(&self->video_output_ref);
   G_OBJECT_CLASS(texture_gl_parent_class)->dispose(object);
 }
 
@@ -152,7 +157,7 @@ static void texture_gl_class_init(TextureGLClass* klass) {
 TextureGL* texture_gl_new(VideoOutput* video_output) {
   init_egl_image_extensions();
   TextureGL* self = TEXTURE_GL(g_object_new(texture_gl_get_type(), NULL));
-  self->video_output = video_output;
+  g_weak_ref_set(&self->video_output_ref, video_output);
   return self;
 }
 
@@ -163,21 +168,27 @@ gboolean texture_gl_populate_texture(FlTextureGL* texture,
                                      guint32* height,
                                      GError** error) {
   TextureGL* self = TEXTURE_GL(texture);
-  VideoOutput* video_output = self->video_output;
-  VideoOutputDiagnostics* diagnostics = video_output_get_diagnostics(video_output);
-  PopulateTrace trace;
-  if (diagnostics != NULL) {
-    trace = diagnostics->BeginPopulate();
-  }
+  g_autoptr(VideoOutput) video_output =
+      VIDEO_OUTPUT(g_weak_ref_get(&self->video_output_ref));
   delete_pending_flutter_textures();
-  
-  gint64 size_width = 0;
-  gint64 size_height = 0;
-  video_output_get_size(video_output, &size_width, &size_height);
-  gint32 required_width = (guint32)size_width;
-  gint32 required_height = (guint32)size_height;
-  
-  if (required_width > 0 && required_height > 0) {
+  if (video_output != NULL) {
+    video_output_lock(video_output);
+    if (!video_output_is_destroyed(video_output) &&
+        video_output_get_render_context(video_output) != NULL &&
+        video_output_get_egl_context(video_output) != EGL_NO_CONTEXT) {
+      VideoOutputDiagnostics* diagnostics =
+          video_output_get_diagnostics(video_output);
+      PopulateTrace trace;
+      if (diagnostics != NULL) {
+        trace = diagnostics->BeginPopulate();
+      }
+      gint64 size_width = 0;
+      gint64 size_height = 0;
+      video_output_get_size(video_output, &size_width, &size_height);
+      gint32 required_width = (guint32)size_width;
+      gint32 required_height = (guint32)size_height;
+
+      if (required_width > 0 && required_height > 0) {
     gboolean first_frame = self->name == 0 || self->fbo == 0 || self->mpv_texture == 0;
     gboolean resize = self->current_width != required_width ||
                       self->current_height != required_height;
@@ -324,6 +335,9 @@ gboolean texture_gl_populate_texture(FlTextureGL* texture,
     eglMakeCurrent(flutter_display, flutter_draw, flutter_read, flutter_context);
     trace.AddMakeCurrent(render_switch_mark);
     trace.SwitchPairDone();
+      }
+    }
+    video_output_unlock(video_output);
   }
   
   *target = GL_TEXTURE_2D;
