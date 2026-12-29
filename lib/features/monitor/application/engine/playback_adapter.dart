@@ -136,7 +136,8 @@ class LegacyPlaybackAdapter implements PlaybackAdapter {
       !kIsWeb && (Platform.isLinux || Platform.isWindows || Platform.isMacOS);
 
   static final String? _hwdecOverride = desktop
-      ? RtspLiveTuning.hwdecOverride(Platform.environment)
+      ? (RtspLiveTuning.hwdecOverride(Platform.environment) ??
+            (Platform.isLinux ? 'vaapi,vaapi-copy,auto-copy' : null))
       : null;
 
   static final bool _softwareVideo =

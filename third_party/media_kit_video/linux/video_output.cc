@@ -284,7 +284,11 @@ VideoOutput* video_output_new(
   }
   self->configuration.enable_hardware_acceleration = TRUE;
 #endif
-  mpv_set_option_string(self->handle, "video-sync", "audio");
+  int untimed = 0;
+  if (mpv_get_property(self->handle, "untimed", MPV_FORMAT_FLAG, &untimed) != 0 ||
+      !untimed) {
+    mpv_set_option_string(self->handle, "video-sync", "audio");
+  }
   // Causes frame drops with `pulse` audio output. (SlotSun/dart_simple_live#42)
   // mpv_set_option_string(self->handle, "video-timing-offset", "0");
   gboolean hardware_acceleration_supported = FALSE;
